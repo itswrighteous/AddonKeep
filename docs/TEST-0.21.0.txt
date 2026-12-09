@@ -1,0 +1,24 @@
+AddonKeep 0.21.0 - Enable / disable per character: checks to do at your PC (about 10 minutes)
+
+Pick one harmless addon you can tell is loaded (for example one with a minimap button or a /command).
+Pick one character. Everything below can be undone with More > Undo last enable / disable.
+
+A. Game closed (the safe path)
+  1. Close WoW completely.
+  2. In AddonKeep: the character picker (next to the folder, top left) > that character.
+  3. Right-click the addon > Disable... > Disable for 1 character.
+  4. Start WoW, go to character select > AddOns button (bottom left), choose that character in its list.
+     EXPECTED: the addon is unticked. Log in: the addon is not loaded.
+  5. Close WoW. In AddonKeep: Enable... the addon again; start WoW: ticked and loaded again.
+
+B. Game running (NOT verified anywhere yet - this is the experiment)
+  6. Log in with that character. In AddonKeep: Disable... the addon for that character.
+  7. In the game type /reload.  Note: is the addon still loaded?
+  8. Log out to character select > AddOns: is it ticked or unticked?
+  9. In AddonKeep press Scan now (F5): does the row still say "disabled" for that character?
+     (If it says enabled again, the game wrote its own copy back - then use path A for enabling / disabling.)
+ 10. Put it back: More > Undo last enable / disable (or Enable...).
+
+Tell me what you saw in 4, 7, 8 and 9 and I will make the app say exactly that.
+Nothing here touches SavedVariables or any other file in WTF: only the word enabled / disabled in
+WTF\Account\<account>\<realm>\<character>\AddOns.txt, with a backup made first.

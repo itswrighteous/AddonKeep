@@ -1,0 +1,18 @@
+[package]
+name = "addon-scanner-gui"
+version = "1.0.11"
+edition = "2021"
+description = "A window that lists the addons in your WoW AddOns folder (read-only)"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+addon-core = { path = "../core" }
+
+[features]
+# Makes the program carry its page inside the .exe instead of looking for a dev server.
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]

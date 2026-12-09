@@ -1,0 +1,12 @@
+# build output
+/target/
+/dist/
+# test leftovers (browser profiles, staged downloads, reports)
+*-browser-profile/
+/stagecheck-staging/
+/*-report.txt
+/curseforge-browser-report.txt
+# fonts are not ours to publish; the app falls back to Segoe UI without them
+/ui/fonts/
+# local notes
+/CLAUDE.md

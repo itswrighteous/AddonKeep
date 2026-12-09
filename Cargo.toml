@@ -1,0 +1,10 @@
+[workspace]
+resolver = "2"
+members = ["core", "src-tauri"]
+
+[profile.release]
+# Smaller, faster final .exe. Only affects `cargo build --release`.
+lto = true
+codegen-units = 1
+opt-level = "s"
+strip = true

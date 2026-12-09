@@ -1,0 +1,35 @@
+AddonKeep (this app) - checks to do at your PC before calling it 1.0 (about 20 minutes, no hurry)
+
+Everything below is undoable: installs and updates have Restore previous version, enabling / disabling has
+Undo last enable / disable, uninstalls have Undo last uninstall. Use one or two addons you do not mind
+reinstalling. Nothing here needs more than what the app already offers.
+
+A. The window (2 minutes)
+  1. Drag the title bar; double-click it (maximize / restore); drag an edge to resize. Minimize and Close work.
+  2. Press Enter on a row, or double-click it: the Details window opens with the actions on top. Select another row:
+     it follows. Escape closes it. Rest the pointer on a row for a second: the hover summary shows.
+  3. Press Scan now. Watch the footer's right side: "Checking 3/12..." while it works, "Last update check ..." after.
+
+B. First real update (5 minutes)
+  4. Pick one addon with an update (CurseForge or GitHub). Details > Update now (or right-click > Update now).
+  5. EXPECTED: it downloads, installs, the row's version changes, and a "Restore previous version" exists.
+  6. Details > Restore previous version: the old version comes back. (Then update again if you like.)
+  7. A package where one folder is missing from the ZIP must be REFUSED with "Incomplete package" (you will
+     probably not meet this; if you do, that is the new rule working).
+
+C. Update all and the two pages (3 minutes)
+  8. With several updates available press Update all. EXPECTED: GitHub addons go quicker (several at once), CurseForge
+     ones run through two browser pages, installs happen one at a time. One failing addon does not stop the others.
+  9. Did a notice say the browser window was visible on screen? (It should almost never. If it did, tell me.)
+
+D. Automatic GitHub sources
+ 10. After a few Scans, some CurseForge addons will say "GitHub" in the Source column with "found automatically" in
+     their tooltip. Open one: Update from CurseForge instead pins it back. Is any addon's release channel wrong?
+
+E. While WoW runs (the part nobody has verified)
+ 11. Log in. Update or install one small addon with the app. In the game type /reload.
+     EXPECTED: the new version is loaded. The "Reload required" card appears in the bottom-right corner.
+ 12. Enable / disable while running: use docsTEST-0.21.0.txt (steps 6-9) and tell me what you saw.
+
+When you are done, tell me anything that was wrong, slow or confusing. If it all worked, I will rename the exe to
+AddonKeep.exe, bump the version to 1.0.0 and decide with you what to do about the settings folder name.

@@ -1,0 +1,14 @@
+[package]
+name = "addon-core"
+version = "1.0.11"
+edition = "2021"
+description = "Read-only WoW addon scanning logic shared by the window"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+ureq = { version = "2", default-features = false, features = ["tls"] }
+zip = { version = "2", default-features = false, features = ["flate2", "deflate-flate2"] }
+# decompression backend for the ZIPs (already in Cargo.lock through other crates); needed to read real, compressed addon ZIPs
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }

@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>AddonKeep - layout mockup</title>
+<style>
+  @font-face { font-family: "Object Sans"; src: url("../../ui/fonts/ObjectSans-Regular.otf") format("opentype"); font-weight: 400; }
+  @font-face { font-family: "Object Sans"; src: url("../../ui/fonts/ObjectSans-Heavy.otf") format("opentype"); font-weight: 800; }
+  :root {
+    --bg: #0c1018; --surface: #131925; --surface-2: #19202e; --surface-3: #1f2838;
+    --border: #273044; --text: #e7ecf6; --muted: #8a96ad; --faint: #5d6a82;
+    --accent: #4f8dff; --accent-soft: rgba(79,141,255,.14); --glow: rgba(79,141,255,.38);
+    --ok: #62c58b; --warn: #e6b455;
+    --font: "Object Sans", "Segoe UI", system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font-family: var(--font); font-size: 14px; }
+  body { display: grid; grid-template-rows: 48px 1fr; grid-template-columns: 64px 1fr 320px; height: 100vh; overflow: hidden; }
+  svg { width: 20px; height: 20px; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+
+  /* title bar */
+  .top { grid-column: 1 / -1; display: flex; align-items: center; gap: 10px; padding: 0 0 0 14px; border-bottom: 1px solid #161d2b; }
+  .brand { display: flex; align-items: center; gap: 9px; font-weight: 800; font-size: 17px; width: 170px; }
+  .brand img { width: 26px; height: 26px; }
+  .nav { width: 30px; height: 30px; border-radius: 50%; border: 1px solid var(--border); display: grid; place-items: center; color: var(--muted); }
+  .nav svg { width: 15px; height: 15px; }
+  .crumb { margin-left: 6px; font-weight: 800; color: var(--text); display: flex; gap: 6px; align-items: center; }
+  .crumb span { color: var(--faint); font-weight: 400; }
+  .spacer { flex: 1; }
+  .pill { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 14px; border-radius: 16px; border: 1px solid var(--border); color: var(--muted); font-size: 13px; }
+  .pill i { width: 7px; height: 7px; border-radius: 50%; background: var(--faint); }
+  .pill.busy i { background: var(--accent); box-shadow: 0 0 8px var(--glow); }
+  .btn { height: 32px; padding: 0 14px; border-radius: 9px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); font: inherit; font-size: 13px; display: inline-flex; align-items: center; gap: 7px; cursor: pointer; }
+  .btn svg { width: 16px; height: 16px; }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 800; }
+  .btn.ghostacc { border-color: rgba(79,141,255,.5); color: #9fc0ff; background: var(--accent-soft); font-weight: 800; }
+  .win { display: flex; margin-left: 6px; }
+  .win div { width: 46px; height: 48px; display: grid; place-items: center; color: var(--muted); }
+  .win svg { width: 14px; height: 14px; }
+
+  /* rail */
+  .rail { border-right: 1px solid #161d2b; display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 12px 0; }
+  .ri { width: 44px; height: 44px; border-radius: 12px; display: grid; place-items: center; color: var(--muted); position: relative; cursor: pointer; }
+  .ri:hover { background: var(--surface-2); color: var(--text); }
+  .ri.on { background: var(--accent-soft); color: var(--accent); }
+  .ri img { width: 30px; height: 30px; border-radius: 8px; }
+  .ri.game.on { background: transparent; }
+  .ri.game.on::before { content: ""; position: absolute; left: -10px; top: 10px; bottom: 10px; width: 3px; border-radius: 2px; background: var(--accent); }
+  .ri.game:not(.on) img { opacity: .55; filter: saturate(.6); }
+  .rsep { width: 28px; height: 1px; background: var(--border); margin: 6px 0; }
+  .ri .badge { position: absolute; top: 3px; right: 3px; min-width: 16px; height: 16px; border-radius: 8px; background: var(--accent); color: #fff; font-size: 10px; font-weight: 800; display: grid; place-items: center; padding: 0 4px; }
+
+  /* main */
+  main { overflow-y: auto; padding: 22px 26px 30px; }
+  h2 { font-size: 21px; font-weight: 800; margin: 0 0 12px; display: flex; align-items: center; gap: 10px; }
+  h2 small { font-size: 13px; color: var(--muted); font-weight: 400; }
+  .cards { display: flex; flex-direction: column; gap: 8px; margin-bottom: 28px; }
+  .card { display: flex; align-items: center; gap: 14px; padding: 12px 14px; border-radius: 14px; background: var(--surface); border: 1px solid var(--border); }
+  .ico { width: 42px; height: 42px; border-radius: 10px; display: grid; place-items: center; font-weight: 800; font-size: 16px; flex: none; }
+  .card .t { font-weight: 800; }
+  .card .s { color: var(--muted); font-size: 12.5px; margin-top: 3px; display: flex; gap: 6px; align-items: center; }
+  .card .s b { color: var(--ok); font-weight: 400; }
+  .dot { width: 3px; height: 3px; border-radius: 50%; background: var(--faint); }
+  .card .mid { flex: 1; color: var(--muted); font-size: 12.5px; text-align: right; padding-right: 10px; }
+  .kebab { color: var(--muted); width: 30px; display: grid; place-items: center; }
+
+  .tools { display: flex; gap: 8px; align-items: center; margin-bottom: 10px; }
+  .search { flex: 1; height: 38px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface); display: flex; align-items: center; gap: 9px; padding: 0 12px; color: var(--faint); }
+  .search svg { width: 17px; height: 17px; }
+  .chips { display: flex; gap: 8px; align-items: center; margin-bottom: 14px; flex-wrap: wrap; }
+  .chip { height: 32px; padding: 0 12px; border-radius: 9px; border: 1px solid var(--border); background: var(--surface); display: inline-flex; gap: 7px; align-items: center; font-size: 13px; color: var(--text); }
+  .chip svg { width: 15px; height: 15px; color: var(--muted); }
+  .chip.on { border-color: rgba(79,141,255,.5); background: var(--accent-soft); color: #9fc0ff; }
+  .vsep { width: 1px; height: 22px; background: var(--border); margin: 0 2px; }
+  .seg { display: flex; border: 1px solid var(--border); border-radius: 9px; overflow: hidden; margin-left: auto; }
+  .seg div { width: 34px; height: 30px; display: grid; place-items: center; color: var(--muted); }
+  .seg div.on { background: var(--surface-3); color: var(--text); }
+  .seg svg { width: 16px; height: 16px; }
+
+  .list { border: 1px solid var(--border); border-radius: 14px; overflow: hidden; background: var(--surface); }
+  .row { display: grid; grid-template-columns: 34px 1fr 120px 110px 120px 30px; gap: 12px; align-items: center; padding: 9px 14px; border-top: 1px solid #1a2130; }
+  .row:first-child { border-top: none; }
+  .row.head { color: var(--faint); font-size: 12px; padding: 9px 14px; background: var(--surface-2); }
+  .row:not(.head):hover { background: var(--surface-2); }
+  .row.sel { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
+  .row .ico { width: 30px; height: 30px; border-radius: 8px; font-size: 12px; }
+  .row .n { font-weight: 800; display: flex; align-items: center; gap: 7px; }
+  .row .n span { font-weight: 400; color: var(--faint); font-size: 12px; }
+  .row .v { color: #cdd6e8; font-size: 13px; }
+  .src { font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 6px; }
+  .src i { width: 7px; height: 7px; border-radius: 50%; }
+  .st { font-size: 12.5px; }
+  .st.up { color: var(--accent); font-weight: 800; }
+  .st.ok { color: var(--ok); }
+  .st.no { color: var(--faint); font-style: italic; }
+  .cdot { width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid var(--faint); background: linear-gradient(90deg, var(--faint) 50%, transparent 50%); }
+
+  /* right panel */
+  aside { border-left: 1px solid #161d2b; overflow-y: auto; padding: 22px 18px; display: flex; flex-direction: column; gap: 18px; }
+  .lbl { color: var(--muted); font-size: 12.5px; margin-bottom: 8px; }
+  .dhead { display: flex; gap: 12px; align-items: center; }
+  .dhead .ico { width: 52px; height: 52px; font-size: 20px; border-radius: 13px; }
+  .dhead .t { font-weight: 800; font-size: 17px; }
+  .dhead .s { color: var(--muted); font-size: 12.5px; margin-top: 3px; }
+  .acts { display: flex; gap: 8px; }
+  .acts .btn { flex: 1; justify-content: center; white-space: nowrap; padding: 0 10px; }
+  .facts { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 4px 14px; }
+  .facts div { display: flex; justify-content: space-between; padding: 9px 0; border-top: 1px solid #1a2130; font-size: 13px; gap: 10px; }
+  .facts div:first-child { border-top: none; }
+  .facts span { color: var(--muted); }
+  .facts b { font-weight: 400; text-align: right; }
+  .notes { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; font-size: 13px; color: #c3cbdb; line-height: 1.55; }
+  .notes b { color: var(--text); }
+  .notes ul { margin: 6px 0 0; padding-left: 18px; }
+  .hint { position: fixed; bottom: 12px; left: 50%; transform: translateX(-50%); background: #2a3550; color: var(--text); padding: 7px 14px; border-radius: 8px; font-size: 12px; opacity: .9; }
+</style>
+</head>
+<body>
+
+<header class="top">
+  <div class="brand"><img src="../../ui/icons/logo.png" alt="">AddonKeep</div>
+  <div class="nav"><svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg></div>
+  <div class="nav"><svg viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg></div>
+  <div class="crumb">Addons <span>/ Forever</span></div>
+  <div class="spacer"></div>
+  <button class="btn"><svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3-6.7L21 8M21 3v5h-5"/></svg>Scan now</button>
+  <button class="btn ghostacc"><svg viewBox="0 0 24 24"><path d="M12 4v12M6 10l6 6 6-6M5 20h14"/></svg>Update all (3)</button>
+  <div class="pill busy"><i></i>Browser idle · checked 4 min ago</div>
+  <div class="win">
+    <div><svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg></div>
+    <div><svg viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="1"/></svg></div>
+    <div><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></div>
+  </div>
+</header>
+
+<nav class="rail">
+  <div class="ri on" title="Addons"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></svg><span class="badge">3</span></div>
+  <div class="ri" title="Get addons"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M15.5 8.5l-2 5-5 2 2-5z"/></svg></div>
+  <div class="ri" title="Characters"><svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.5 3.4-5.5 6.5-5.5s5.7 2 6.5 5.5M16 4.5a3.5 3.5 0 0 1 0 7M18 14.8c2 .7 3.2 2.6 3.6 5.2"/></svg></div>
+  <div class="ri" title="Backups"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="5" rx="1.5"/><path d="M5 9v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9M10 13h4"/></svg></div>
+  <div class="rsep"></div>
+  <div class="ri game" title="Retail"><img src="../../ui/icons/retail.png" alt=""></div>
+  <div class="ri game" title="Classic"><img src="../../ui/icons/classic.png" alt=""></div>
+  <div class="ri game on" title="Forever"><img src="../../ui/icons/forever.png" alt=""></div>
+  <div class="rsep"></div>
+  <div class="ri" title="Install from ZIP"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></div>
+  <div style="flex:1"></div>
+  <div class="ri" title="Settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-2.9 1.2V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-2.9-1.2l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0-1.2-2.9H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.2-2.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 2.9-1.2V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 2.9 1.2l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0 1.2 2.9H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></div>
+</nav>
+
+<main>
+  <h2>Needs update <small>3 addons</small></h2>
+  <div class="cards" id="cards"></div>
+
+  <h2>Addons <small>19 installed</small></h2>
+  <div class="tools">
+    <div class="search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>Search addons</div>
+  </div>
+  <div class="chips">
+    <div class="chip"><svg viewBox="0 0 24 24"><path d="M7 4v16M3 16l4 4 4-4M17 20V4M13 8l4-4 4 4"/></svg>Name</div>
+    <div class="vsep"></div>
+    <div class="chip on">All</div>
+    <div class="chip">Needs update · 3</div>
+    <div class="chip">CurseForge</div>
+    <div class="chip">GitHub</div>
+    <div class="chip">No source · 1</div>
+    <div class="chip">Disabled · 2</div>
+    <div class="seg"><div class="on" title="List"><svg viewBox="0 0 24 24"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></svg></div><div title="Cards"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></svg></div></div>
+  </div>
+  <div class="list" id="list">
+    <div class="row head"><div></div><div>Name</div><div>Version</div><div>Source</div><div>Status</div><div></div></div>
+  </div>
+</main>
+
+<aside>
+  <div>
+    <div class="lbl">Selected</div>
+    <div class="dhead"><div class="ico" style="background:#2d3f6b;color:#a9c4ff">Q</div><div><div class="t">Questie</div><div class="s">Aero, BreakBB · 2 folders</div></div></div>
+  </div>
+  <div class="acts">
+    <button class="btn primary"><svg viewBox="0 0 24 24"><path d="M12 4v12M6 10l6 6 6-6M5 20h14"/></svg>Update</button>
+    <button class="btn">Change source</button>
+  </div>
+  <div class="facts">
+    <div><span>Installed</span><b>10.4.2</b></div>
+    <div><span>Latest</span><b style="color:var(--accent)">10.5.0</b></div>
+    <div><span>Source</span><b>CurseForge</b></div>
+    <div><span>Game version</span><b>1.15.1</b></div>
+    <div><span>Characters</span><b>Disabled for Thrall</b></div>
+  </div>
+  <div>
+    <div class="lbl">What's new in 10.5.0</div>
+    <div class="notes"><b>Changes</b><ul><li>New quests for the latest phase</li><li>Map icon fixes</li><li>Faster tracker updates</li></ul></div>
+  </div>
+  <div>
+    <div class="lbl">Also</div>
+    <div class="acts"><button class="btn">Restore previous</button><button class="btn">Uninstall</button></div>
+  </div>
+</aside>
+
+<div class="hint">Mockup only: nothing here is clickable</div>
+
+<script>
+const C = ["#2d3f6b/#a9c4ff","#4a2f5a/#e0b4ff","#2f5a44/#a6efc6","#5a452f/#ffd6a3","#5a2f36/#ffb0bb","#2f4f5a/#a3e6ff"];
+const ic = (n, i) => { const [b, f] = C[i % C.length].split("/"); return `<div class="ico" style="background:${b};color:${f}">${n[0]}</div>`; };
+const ups = [["Questie","10.4.2","10.5.0","CurseForge"],["Bagnon","10.2.27","10.2.30","CurseForge"],["Details! Damage Meter","1.60.4","1.60.7","GitHub"]];
+document.getElementById("cards").innerHTML = ups.map((u, i) => `
+  <div class="card">${ic(u[0], i)}<div><div class="t">${u[0]}</div><div class="s">${u[1]} <span>→</span> <b>${u[2]}</b><i class="dot"></i>${u[3]}</div></div>
+  <div class="mid">Released 2 days ago</div><button class="btn primary">Update</button><div class="kebab">⋮</div></div>`).join("");
+const rows = [
+  ["Bagnon","10.2.27","CurseForge","up","5 folders"],["Bartender4","4.14.2","CurseForge","ok"],["BigWigs","1.60.1","GitHub","ok"],
+  ["Details! Damage Meter","1.60.4","GitHub","up"],["Dominos","10.2.3","CurseForge","ok","6 folders"],["DungeonJournal","1.2.0","CurseForge","ok"],
+  ["Forever Quest Tint","0.9.1","CurseForge","ok"],["Leatrix Plus","1.15.20","CurseForge","ok","",true],["Masque","10.2.5","CurseForge","ok"],
+  ["MyOldAddon","1.0","","no"],["OmniCC","10.2.4","CurseForge","ok"],["Questie","10.4.2","CurseForge","up","2 folders",true],
+];
+const sc = { CurseForge: "#f16436", GitHub: "#9aa6bd" };
+const st = { up: "Update ready", ok: "Up to date", no: "No source" };
+document.getElementById("list").insertAdjacentHTML("beforeend", rows.map((r, i) => `
+  <div class="row${r[0] === "Questie" ? " sel" : ""}">${ic(r[0], i)}
+  <div class="n">${r[0]}${r[5] ? '<i class="cdot" title="Disabled for some characters"></i>' : ""}${r[4] ? `<span>${r[4]}</span>` : ""}</div>
+  <div class="v">${r[1]}</div>
+  <div class="src">${r[2] ? `<i style="background:${sc[r[2]]}"></i>${r[2]}` : "—"}</div>
+  <div class="st ${r[3]}">${st[r[3]]}</div><div class="kebab">⋮</div></div>`).join(""));
+</script>
+</body>
+</html>

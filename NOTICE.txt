@@ -1,0 +1,21 @@
+AddonKeep - notices
+=======================
+
+Fonts and pictures
+  The Object Sans fonts (Regular and Heavy) are by their authors, all rights reserved by them.
+  The game pictures for Retail, Classic and Forever are World of Warcraft artwork, (c) Blizzard Entertainment.
+  World of Warcraft is a trademark of Blizzard Entertainment. AddonKeep is not made by or connected to Blizzard
+  or CurseForge.
+
+Program libraries
+  The program is written in Rust and uses Tauri 2 (the window and WebView2 integration), ureq, rustls, serde,
+  sha2, zip, flate2 and their dependencies, open-source libraries under their own licences (mostly MIT or
+  Apache-2.0).
+
+Third-party services
+  The program talks only to GitHub (its API, its release files and raw.githubusercontent.com) and CurseForge (its
+  public pages, read in a separate browser profile of its own), and only when you ask or have turned on the check
+  at start. It uses no API key and no login, and never reads your everyday browser's profile.
+
+Windows
+  Needs Microsoft's WebView2 runtime (included in Windows 11). The program is not code-signed.
