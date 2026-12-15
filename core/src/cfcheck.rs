@@ -17,7 +17,9 @@ use std::time::{Duration, Instant};
 
 pub const LOAD_TIMEOUT: Duration = Duration::from_secs(45);
 pub const EMPTY_WAIT: f64 = 6.0;
-pub const CHALLENGE_TIMEOUT: Duration = Duration::from_secs(240);
+/// How long a browser check is waited for while nobody has opened the window. Once the user opens it, the wait
+/// restarts and lasts three times as long (1.0.12; it was 240 s for everyone, which stalled whole runs).
+pub const CHALLENGE_TIMEOUT: Duration = Duration::from_secs(60);
 pub const MAX_PAGES_FILTERED: u32 = 3;
 pub const MAX_PAGES_ALL: u32 = 2;
 pub const MAX_DETAILS: u32 = 4;
@@ -248,6 +250,20 @@ impl Session {
         Ok(())
     }
 
+    /// True when a browser check has been waited for long enough: `limit` since it appeared, or three times that
+    /// since the user last opened the window (`opened` remembers when).
+    fn challenge_expired(&self, since: Instant, opened: &mut Option<Instant>, was_shown: &mut bool) -> bool {
+        let shown = self.shared.status.lock().unwrap().shown;
+        if shown && !*was_shown {
+            *opened = Some(Instant::now());
+        }
+        *was_shown = shown;
+        match opened {
+            Some(t) => t.elapsed() > self.cfg.challenge_timeout * 3,
+            None => since.elapsed() > self.cfg.challenge_timeout,
+        }
+    }
+
     /// Loads a page and waits until `ready(snapshot, seconds_shown)` is true. Waits for you if a
     /// browser check is shown.
     pub fn open(&mut self, url: &str, ready: &dyn Fn(&Value, f64) -> bool) -> Result<Value, CfError> {
@@ -261,6 +277,7 @@ impl Session {
         self.log(format!("GET {short}"));
         self.browser.as_mut().unwrap().navigate(url).map_err(CfError::Browser)?;
         let (mut challenge_since, mut shown_since, mut last_state, mut announced) = (None::<Instant>, Instant::now(), String::new(), false);
+        let (mut opened, mut was_shown) = (None::<Instant>, false);
         loop {
             if self.cancelled() {
                 self.shared.set("reading", "");
@@ -290,9 +307,9 @@ impl Session {
                 if !announced {
                     announced = true;
                     self.log("   browser check detected - waiting for it to clear (nothing is clicked for you)");
-                    self.shared.set("challenge", &format!("CurseForge is showing its browser check. The browser stays in the background; the check often passes by itself. If it does not within about {} seconds, click Open browser, complete the check yourself, then continue. Nothing is clicked for you.", self.cfg.challenge_timeout.as_secs()));
+                    self.shared.set("challenge", &format!("CurseForge is showing its browser check. If it does not pass within about {} seconds, CurseForge is skipped for this run and everything else carries on. You can click Open browser and tick the box yourself; nothing is clicked for you.", self.cfg.challenge_timeout.as_secs()));
                 }
-                if since.elapsed() > self.cfg.challenge_timeout {
+                if self.challenge_expired(since, &mut opened, &mut was_shown) {
                     self.log("   the browser check did not clear in time; the window was never brought forward by the app");
                     self.shared.set("reading", "");
                     return Err(CfError::ChallengeTimeout);
@@ -562,6 +579,7 @@ impl Session {
         let (mut since, mut last_check, mut began) = (Instant::now(), Instant::now(), false);
         let total_limit = Instant::now() + DOWNLOAD_TOTAL_WAIT;
         let mut challenge_since = None::<Instant>;
+        let (mut opened, mut was_shown) = (None::<Instant>, false);
         loop {
             if self.cancelled() {
                 self.browser.as_mut().unwrap().abandon_download();
@@ -601,8 +619,8 @@ impl Session {
                         let snap = self.browser.as_mut().unwrap().evaluate(cf::SNAPSHOT_JS).unwrap_or(Value::Null);
                         if snap.is_object() && cf::is_challenge(&snap) {
                             let c = *challenge_since.get_or_insert_with(Instant::now);
-                            self.shared.set("challenge", &format!("CurseForge is showing its browser check before the download. If it does not pass by itself within about {} seconds, click Open browser and complete it yourself. Nothing is clicked for you.", self.cfg.challenge_timeout.as_secs()));
-                            if c.elapsed() > self.cfg.challenge_timeout {
+                            self.shared.set("challenge", &format!("CurseForge is showing its browser check before the download. If it does not pass within about {} seconds, this download is skipped. You can click Open browser and tick the box yourself; nothing is clicked for you.", self.cfg.challenge_timeout.as_secs()));
+                            if self.challenge_expired(c, &mut opened, &mut was_shown) {
                                 self.browser.as_mut().unwrap().abandon_download();
                                 self.shared.set("reading", "");
                                 return Err(CfError::ChallengeTimeout);

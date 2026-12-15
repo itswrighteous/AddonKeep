@@ -1,6 +1,6 @@
 [package]
 name = "addon-core"
-version = "1.0.11"
+version = "1.0.12"
 edition = "2021"
 description = "Read-only WoW addon scanning logic shared by the window"
 

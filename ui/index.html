@@ -1254,7 +1254,7 @@
       chk.label = "Updating " + (chk.done + 1) + "/" + chk.total + "\u2026"; setUpdBtn();
       let staged;
       const cfItem = a.source && a.source.kind === "curseforge";
-      if (cfItem && cfDeadU) { out.failed.push(name + ": not tried, no browser could be started"); chk.done++; return; }
+      if (cfItem && cfDeadU) { out.failed.push(name + ": not tried, CurseForge could not be reached through the browser"); chk.done++; return; }
       try { staged = await call("stage_update", { folder, lane: cfItem ? idx : 0 }); }
       catch (e) {
         const m = String(e);
@@ -1279,6 +1279,7 @@
     await instChain;
     const stopped = chk.stop;
     const closed = await endRun();
+    if (cfDeadU) setCfRest(true);
     chk.running = false; chk.stop = false; chk.label = "";
     instBusy = false;
     await loadStaged(); await loadInstalls(); await scan({ quiet: true });
@@ -1776,7 +1777,9 @@
     try { return !!(await call("refresh_catalogue", {})); } catch (e) { return false; } // the saved copy keeps working
   }
   // Addons nobody knows the source of are looked up on CurseForge by name (1.0.7): once each, in the app's own browser.
+  let findFailed = false; // the last lookup stopped because CurseForge could not be read: the check right after leaves CurseForge alone
   async function findSources(list, force) {
+    findFailed = false;
     if (!list.length || chk.running || settings.allow_internet === false) return 0;
     Object.assign(chk, { running: true, stop: false, done: 0, total: list.length, label: "" });
     startPolling();
@@ -1790,6 +1793,8 @@
     }
     chk.running = false; chk.stop = false; chk.label = "";
     setUpdBtn();
+    findFailed = !!(err && browserDead(err));
+    if (findFailed) setCfRest(true);
     if (err) showNotice("Looking up sources on CurseForge stopped: " + err.replace(/^Browser problem: /, ""));
     return found;
   }
@@ -1803,7 +1808,7 @@
       if (n) { await scan({ quiet: true }); toast("Found the CurseForge project of " + plural(n, "addon")); }
       if (!addons.some(checkable)) await endRun();
     }
-    if (settingsLoaded && settings.allow_internet !== false && !setupNeeded && !scanError && addons.some(checkable)) await checkAll(false);
+    if (settingsLoaded && settings.allow_internet !== false && !setupNeeded && !scanError && addons.some(checkable)) await checkAll(false, null, findFailed ? { auto: true } : undefined);
   }
 
   const stopsEarly = (m) => /Couldn't reach|request limit|turned off|Browser problem|browser check/.test(m);
@@ -1856,7 +1861,16 @@
   const CF_PAGES = 2;
   const secondPageProblem = (m) => /Browser problem|browser check|browser/i.test(m);
   // No browser could be started (1.0.2): only the CurseForge addons stop; GitHub ones carry on.
-  const browserDead = (m) => /^Browser problem/.test(m);
+  // 1.0.12: a browser check that never clears counts the same way, so GitHub work and everything else carries on.
+  const browserDead = (m) => /^Browser problem|browser check/.test(m);
+  // After CurseForge could not be read, the automatic check at start leaves it alone for a while (Scan now always tries again).
+  const CF_REST_MIN = 30;
+  function cfRestLeft() {
+    let t = 0; try { t = +localStorage.getItem("cfBlockedAt") || 0; } catch (e) { /* no storage: never rests */ }
+    const left = CF_REST_MIN - (Date.now() - t) / 60000;
+    return t && left > 0 ? Math.ceil(left) : 0;
+  }
+  function setCfRest(on) { try { if (on) localStorage.setItem("cfBlockedAt", String(Date.now())); else localStorage.removeItem("cfBlockedAt"); } catch (e) { /* ignore */ } }
   const splitLanes = (list) => ({ gh: list.filter((a) => a.source.kind !== "curseforge"), cf: list.filter((a) => a.source.kind === "curseforge") });
 
   async function checkOne(a, force, page) {
@@ -1870,14 +1884,19 @@
       a.update_error = m; return m;
     }
   }
-  async function checkAll(force, only) {
+  async function checkAll(force, only, opts) {
     if (chk.running) {
       chk.stop = true; setUpdBtn();
       try { await call("cancel_updates", {}); } catch (e) { /* stopping between addons still works */ }
       return;
     }
-    const list = (only || addons).filter(checkable);
-    if (!list.length) { toast("No addon has a GitHub or CurseForge source yet. Use Change source."); return; }
+    let list = (only || addons).filter(checkable);
+    if (opts && opts.auto && cfRestLeft()) { // the automatic check at start: CurseForge could not be read a moment ago
+      const rest = list.filter((a) => a.source.kind === "curseforge").length;
+      list = list.filter((a) => a.source.kind !== "curseforge");
+      if (rest) toast("CurseForge addons were skipped: its browser check didn't pass last time. Scan now tries again.");
+    }
+    if (!list.length) { if (!(opts && opts.auto)) toast("No addon has a GitHub or CurseForge source yet. Use Change source."); return; }
     Object.assign(chk, { running: true, stop: false, done: 0, total: list.length });
     setUpdBtn();
     if (list.some((a) => a.source.kind === "curseforge")) startPolling();
@@ -1901,10 +1920,11 @@
     const stopped = chk.stop;
     const closed = await endRun();
     chk.running = false; chk.stop = false;
+    if (cfDead) setCfRest(true); else if (list.some((a) => a.source.kind === "curseforge") && !stopped) setCfRest(false);
     setUpdBtn(); renderRows(); renderDetails(); renderFoot();
     const n = addons.filter((a) => a.update && a.update.status === "update").length;
     if (fatal) showNotice(fatal);
-    else if (cfDead) showNotice("CurseForge addons weren't checked: " + cfDead.replace(/^Browser problem: /, "") + ". GitHub addons were checked as usual.");
+    else if (cfDead) showNotice("CurseForge addons weren't checked: " + cfDead.replace(/^Browser problem: /, "") + " GitHub addons were checked as usual. For a CurseForge addon, right-click it, choose Open CurseForge page, download the file there and use Install from ZIP.");
     else if (failed) showNotice(plural(failed, "addon") + " couldn't be checked. Select one to see why.");
     const tail = closed && closed.verified ? ". Browser closed." : "";
     toast((stopped ? "Stopped. " + plural(n, "update") + " found so far" : fatal ? "Stopped early" : n ? plural(n, "update") + " available" : "Everything checked is up to date") + tail);
@@ -3068,14 +3088,14 @@
     // once per start, only when the user switched it on and there is something to check
     if (settingsLoaded && settings.check_on_start && settings.allow_internet !== false && !setupNeeded && !scanError) {
       if (await refreshCatalogue()) await scan();
-      if (addons.some(checkable)) checkAll(false);
+      if (addons.some(checkable)) checkAll(false, null, { auto: true });
     }
   }
   init();
 
 
   // ---------- More menu, right-click menu, copy ----------
-  const APP_VERSION = "1.0.11";
+  const APP_VERSION = "1.0.12";
   const IC = {
     scan: '<path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 4v5h-5"/>',
     folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/>',

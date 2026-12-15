@@ -392,7 +392,7 @@ pub fn source_of(addons_dir: &Path, flavors: &[String], profile: &str, folder: &
 pub fn cf_error_text(e: CfError, challenge_secs: u64) -> String {
     match e {
         CfError::Cancelled => "Cancelled.".to_string(),
-        CfError::ChallengeTimeout => format!("CurseForge's browser check did not clear within {challenge_secs} seconds. Click Open browser while a check is running, complete it yourself, then try again."),
+        CfError::ChallengeTimeout => format!("CurseForge's browser check did not clear (waited about {challenge_secs} seconds), so CurseForge was skipped. Nothing was changed. You can open the addon's CurseForge page and use Install from ZIP."),
         CfError::WrongProject(m) => m,
         CfError::NoId => "This source has no CurseForge project ID, so a page can't be verified. Nothing was read.".to_string(),
         CfError::Download(m) => m,

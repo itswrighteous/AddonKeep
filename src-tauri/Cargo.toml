@@ -1,6 +1,6 @@
 [package]
 name = "addon-scanner-gui"
-version = "1.0.11"
+version = "1.0.12"
 edition = "2021"
 description = "A window that lists the addons in your WoW AddOns folder (read-only)"
 
