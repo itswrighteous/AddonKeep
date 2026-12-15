@@ -1,4 +1,4 @@
-# AddonKeep 1.0.12 (window version)
+# AddonKeep 1.0.22 (window version)
 
 A window that lists the addons in your WoW AddOns folder by reading each addon's `.toc`
 file. It shows name, version, author, folder and which `.toc` file was read.

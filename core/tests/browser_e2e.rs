@@ -229,6 +229,10 @@ fn a_check_that_never_clears_times_out_without_raising_the_window() {
     let mut s = Session::new(c, Arc::new(Shared::default()));
     assert!(matches!(s.read_project("778", Some("stuck"), &forever("", false)), Err(CfError::ChallengeTimeout)));
     assert!(s.report.iter().any(|l| l.contains("never brought forward by the app")));
+    // once a check did not clear, the rest of the run fails at once instead of waiting again (1.0.14)
+    let again = std::time::Instant::now();
+    assert!(matches!(s.read_project("778", Some("stuck"), &forever("", false)), Err(CfError::ChallengeTimeout)));
+    assert!(again.elapsed() < Duration::from_secs(1), "the second read should fail at once");
     assert!(s.close().unwrap().verified);
 }
 
@@ -487,4 +491,47 @@ fn two_pages_in_two_browsers_read_at_the_same_time_and_both_close_verified() {
     assert_eq!((a.0.as_str(), b.0.as_str()), ("gearquest-forever", "gearquest-forever"));
     assert!(a.2 && b.2 && a.3 == 0 && b.3 == 0, "both browsers must close for sure");
     assert!(a.1.iter().all(|p| !b.1.contains(p)), "the two browsers are separate processes");
+}
+
+#[test]
+fn five_pages_share_one_browser_and_it_closes_verified_after_the_last_page() {
+    if !enabled() { return; }
+    use addon_core::browser::HostCell;
+    let server = serve(catalogue());
+    let base = server.base.clone();
+    let cell = Arc::new(HostCell::default());
+    let profile = cfg(&base, "shared").profile.clone(); // one profile for every page
+    let sessions: Vec<_> = (0..5)
+        .map(|_| {
+            let (base, cell, profile) = (base.clone(), cell.clone(), profile.clone());
+            std::thread::spawn(move || {
+                let mut c = cfg(&base, "shared-unused");
+                c.profile = profile;
+                c.host = Some(cell);
+                let mut s = Session::new(c, Arc::new(Shared::default()));
+                let read = s.read_project("1698950", Some("gearquest-forever"), &forever("1.60.1", false)).unwrap_or_else(|e| panic!("{e:?}\n{}", s.report.join("\n")));
+                assert_eq!(read.slug, "gearquest-forever");
+                s
+            })
+        })
+        .collect();
+    let mut all: Vec<Session> = sessions.into_iter().map(|t| t.join().unwrap()).collect();
+    assert_eq!(all.iter().filter(|s| s.owner).count(), 1, "exactly one page started the browser");
+    let pids: Vec<Vec<u32>> = all.iter_mut().map(|s| s.browser_mut().unwrap().pids()).collect();
+    assert!(pids.iter().filter(|p| !p.is_empty()).count() == 1, "only the page that started it tracks processes: {pids:?}");
+    all.sort_by_key(|s| s.owner); // pages that only joined first, the one that started it last
+    let owner_last = all.last().unwrap().owner;
+    assert!(owner_last);
+    for (n, s) in all.iter_mut().enumerate() {
+        let c = s.close().unwrap();
+        assert!(c.verified, "page {n}: {}", c.text);
+    }
+    // the next run starts a fresh browser
+    let mut c = cfg(&base, "shared-unused");
+    c.profile = profile;
+    c.host = Some(cell);
+    let mut again = Session::new(c, Arc::new(Shared::default()));
+    again.read_project("1698950", Some("gearquest-forever"), &forever("1.60.1", false)).unwrap();
+    assert!(again.owner);
+    assert!(again.close().unwrap().verified);
 }

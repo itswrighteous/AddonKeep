@@ -280,6 +280,73 @@ fn http_get(port: u16, path: &str, method: &str, timeout: Duration) -> Result<St
 
 // ---------- the browser ----------
 
+/// Where a running browser can be reached, so more pages (each in a window of its own, off-screen like the first) can be
+/// opened in the SAME browser instead of starting another one (1.0.17). One browser means one profile, so a browser check
+/// passed once counts for every page.
+#[derive(Debug, Clone)]
+pub struct Host {
+    pub path: PathBuf,
+    pub name: String,
+    pub version: String,
+    pub port: u16,
+    pub control_url: String,
+}
+
+enum HostState {
+    Idle,
+    Starting,
+    Ready(Host),
+    Failed(String),
+}
+
+/// What a page that needs the browser finds out from the cell: start it, join it, wait for it, or give up.
+pub enum Claim {
+    Start,
+    Attach(Host),
+    Wait,
+    Failed(String),
+}
+
+/// The meeting point of the pages of one run: the first page that needs a browser starts it and publishes where it is;
+/// the others join it. Emptied again when the page that started it closes the browser.
+pub struct HostCell {
+    state: std::sync::Mutex<HostState>,
+}
+
+impl Default for HostCell {
+    fn default() -> Self {
+        HostCell { state: std::sync::Mutex::new(HostState::Idle) }
+    }
+}
+
+impl HostCell {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HostState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    pub fn claim(&self) -> Claim {
+        let mut s = self.lock();
+        match &*s {
+            HostState::Idle => {
+                *s = HostState::Starting;
+                Claim::Start
+            }
+            HostState::Starting => Claim::Wait,
+            HostState::Ready(h) => Claim::Attach(h.clone()),
+            HostState::Failed(m) => Claim::Failed(m.clone()),
+        }
+    }
+    pub fn ready(&self, host: Host) {
+        *self.lock() = HostState::Ready(host);
+    }
+    pub fn failed(&self, text: String) {
+        *self.lock() = HostState::Failed(text);
+    }
+    /// The browser is gone (or was never started): the next page that needs one starts it again.
+    pub fn reset(&self) {
+        *self.lock() = HostState::Idle;
+    }
+}
+
 pub struct Browser {
     pub path: PathBuf,
     pub name: String,
@@ -287,6 +354,9 @@ pub struct Browser {
     pub profile: PathBuf,
     group: Option<Group>,
     port: u16,
+    /// A page that joined a browser another page started: closing it closes only its own window.
+    attached: bool,
+    control_url: String,
     control: Option<Conn>,
     page: Option<Conn>,
     target_id: String,
@@ -342,7 +412,7 @@ pub fn url_parts(url: &str) -> Option<(String, String, String)> {
 impl Browser {
     pub fn new(path: PathBuf, name: String, profile: PathBuf) -> Browser {
         Browser {
-            path, name, version: String::new(), profile, group: None, port: 0, control: None, page: None, target_id: String::new(),
+            path, name, version: String::new(), profile, group: None, port: 0, attached: false, control_url: String::new(), control: None, page: None, target_id: String::new(),
             background_mode: "minimized", window_shown: false, trace: Vec::new(), started: Instant::now(), cleanup: None, start_style: String::new(), download: None, watcher: None,
         }
     }
@@ -383,38 +453,12 @@ impl Browser {
         self.version = info["Browser"].as_str().unwrap_or("").to_string();
         let ws_path = info["webSocketDebuggerUrl"].as_str().unwrap_or("").to_string();
         let control_url = if ws_path.is_empty() { return Err(format!("{} gave no browser DevTools address.", self.name)) } else { ws_path };
+        self.control_url = control_url.clone();
         self.control = Some(Conn::open(&control_url, Duration::from_secs(10))?);
 
         let page_info;
         if self.start_style == "no-startup-window" {
-            let (w, h) = OFFSCREEN;
-            let (left, top) = match procs::virtual_screen() {
-                Some((l, t, _, _)) => ((l as i64 - w - 4000).max(-30000), t as i64),
-                None => (-20000, 0),
-            };
-            let attempts = [
-                json!({"url":"about:blank","newWindow":true,"background":true,"left":left,"top":top,"width":w,"height":h}),
-                json!({"url":"about:blank","newWindow":true,"background":true,"windowState":"minimized"}),
-                json!({"url":"about:blank","newWindow":true,"background":true}),
-            ];
-            let mut created = None;
-            for params in attempts {
-                let off = params.get("left").is_some();
-                match self.control_call("Target.createTarget", params) {
-                    Ok(v) => {
-                        if off {
-                            self.background_mode = "offscreen";
-                        }
-                        self.log(if off { format!("working window created in the background, off-screen at ({left},{top}) {w}x{h}") } else { "working window created in the background (minimized or default placement)".into() });
-                        created = Some(v);
-                        break;
-                    }
-                    Err(e) => self.log(format!("creating the window was refused: {e}")),
-                }
-            }
-            let created = created.ok_or("the browser would not open a window")?;
-            self.target_id = created["targetId"].as_str().unwrap_or("").to_string();
-            page_info = self.page_list()?.into_iter().find(|t| t["id"] == self.target_id.as_str());
+            page_info = self.create_window()?;
             let extras: Vec<Value> = self.page_list()?.into_iter().filter(|t| t["id"] != self.target_id.as_str()).collect();
             for extra in extras {
                 let _ = http_get(self.port, &format!("/json/close/{}", extra["id"].as_str().unwrap_or("")), "GET", Duration::from_secs(5));
@@ -433,6 +477,90 @@ impl Browser {
         self.page = Some(Conn::open(&ws, Duration::from_secs(10))?);
         self.settle_window();
         Ok(())
+    }
+
+    /// Opens a window of its own in the background, off-screen if the browser allows it, and remembers its target.
+    /// Returns the tab's entry from the browser's tab list.
+    fn create_window(&mut self) -> Result<Option<Value>, String> {
+        let (w, h) = OFFSCREEN;
+        let (left, top) = match procs::virtual_screen() {
+            Some((l, t, _, _)) => ((l as i64 - w - 4000).max(-30000), t as i64),
+            None => (-20000, 0),
+        };
+        let attempts = [
+            json!({"url":"about:blank","newWindow":true,"background":true,"left":left,"top":top,"width":w,"height":h}),
+            json!({"url":"about:blank","newWindow":true,"background":true,"windowState":"minimized"}),
+            json!({"url":"about:blank","newWindow":true,"background":true}),
+        ];
+        let mut created = None;
+        for params in attempts {
+            let off = params.get("left").is_some();
+            match self.control_call("Target.createTarget", params) {
+                Ok(v) => {
+                    if off {
+                        self.background_mode = "offscreen";
+                    }
+                    self.log(if off { format!("working window created in the background, off-screen at ({left},{top}) {w}x{h}") } else { "working window created in the background (minimized or default placement)".into() });
+                    created = Some(v);
+                    break;
+                }
+                Err(e) => self.log(format!("creating the window was refused: {e}")),
+            }
+        }
+        let created = created.ok_or("the browser would not open a window")?;
+        self.target_id = created["targetId"].as_str().unwrap_or("").to_string();
+        Ok(self.page_list()?.into_iter().find(|t| t["id"] == self.target_id.as_str()))
+    }
+
+    /// Where this running browser can be reached by other pages (see `Host`). None before it started or for a joined page.
+    pub fn host(&self) -> Option<Host> {
+        (self.group.is_some() && !self.attached && self.port != 0 && !self.control_url.is_empty())
+            .then(|| Host { path: self.path.clone(), name: self.name.clone(), version: self.version.clone(), port: self.port, control_url: self.control_url.clone() })
+    }
+
+    /// Joins a browser another page started: opens a window of its own in it, with its own connections. Closing this
+    /// page closes only that window; the browser belongs to the page that started it.
+    pub fn attach(&mut self, host: &Host) -> Result<(), String> {
+        self.attached = true;
+        self.port = host.port;
+        self.version = host.version.clone();
+        self.control_url = host.control_url.clone();
+        self.start_style = "no-startup-window".to_string();
+        self.control = Some(Conn::open(&host.control_url, Duration::from_secs(10))?);
+        let page_info = match self.create_window() {
+            Ok(p) => p,
+            Err(e) => {
+                self.release_window();
+                return Err(e);
+            }
+        };
+        let ws = match page_info.as_ref().and_then(|p| p["webSocketDebuggerUrl"].as_str()) {
+            Some(w) => w.to_string(),
+            None => {
+                self.release_window();
+                return Err("could not open a tab in the browser".into());
+            }
+        };
+        match Conn::open(&ws, Duration::from_secs(10)) {
+            Ok(c) => self.page = Some(c),
+            Err(e) => {
+                self.release_window();
+                return Err(e);
+            }
+        }
+        self.settle_window();
+        Ok(())
+    }
+
+    /// A joined page lets go of its window and its connections (the browser itself is not touched).
+    fn release_window(&mut self) {
+        if !self.target_id.is_empty() && self.control.is_some() {
+            let _ = self.control_call("Target.closeTarget", json!({"targetId": self.target_id}));
+        }
+        for mut c in [self.page.take(), self.control.take()].into_iter().flatten() {
+            c.close();
+        }
+        self.target_id.clear();
     }
 
     fn page_list(&mut self) -> Result<Vec<Value>, String> {
@@ -764,6 +892,16 @@ impl Browser {
     /// Closes the whole browser (every tab, every process) and verifies its processes are gone.
     /// The profile folder on disk is kept. Safe to call again.
     pub fn close(&mut self, polite: bool) -> Cleanup {
+        if self.attached {
+            // a page that joined the browser: only its own window goes; the browser belongs to the page that started it
+            self.abandon_download();
+            let had = self.page.is_some();
+            self.release_window();
+            self.attached = false;
+            let c = Cleanup { verified: true, graceful: true, text: if had { "A window of the app's own browser was closed.".into() } else { "The browser was not running.".into() }, ..Default::default() };
+            self.cleanup = Some(c.clone());
+            return c;
+        }
         let started = Instant::now();
         let Some(mut group) = self.group.take() else {
             return self.cleanup.clone().unwrap_or(Cleanup { verified: true, graceful: true, text: "The browser was not running.".into(), ..Default::default() });
@@ -822,7 +960,7 @@ impl Browser {
 
 impl Drop for Browser {
     fn drop(&mut self) {
-        if self.group.is_some() {
+        if self.group.is_some() || self.attached {
             self.close(true);
         }
     }

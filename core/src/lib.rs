@@ -31,6 +31,7 @@ pub mod stage;
 pub mod toc;
 pub mod update;
 pub mod winwatch;
+pub mod wowi;
 
 #[cfg(test)]
 pub(crate) mod testutil {

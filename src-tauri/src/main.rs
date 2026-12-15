@@ -59,6 +59,10 @@ fn index_path(app: &AppHandle) -> Result<PathBuf, String> {
     app.path().app_config_dir().map(|dir| dir.join("github-index.csv")).map_err(|e| format!("Couldn't find the app's settings folder: {e}"))
 }
 
+fn wowi_list_path(app: &AppHandle) -> Result<PathBuf, String> {
+    app.path().app_config_dir().map(|dir| dir.join("wowinterface-list.json")).map_err(|e| format!("Couldn't find the app's settings folder: {e}"))
+}
+
 fn updates_path(app: &AppHandle) -> Result<PathBuf, String> {
     app.path()
         .app_config_dir()
@@ -343,22 +347,47 @@ static FILE_LOCK: Mutex<()> = Mutex::new(());
 /// What the page needs to know about the browser used for CurseForge: the one session of a run,
 /// and the things other threads may touch while it works (cancel, status, Open browser).
 struct CfState {
-    session: Arc<Mutex<Option<Session>>>,
-    shared: Arc<Shared>,
-    /// The second page (0.23.2): a second browser of its own with its own profile folder, so two CurseForge
-    /// pages can be read at once. Used only when the page asks for lane 1.
-    session2: Arc<Mutex<Option<Session>>>,
-    shared2: Arc<Shared>,
+    /// The CurseForge pages (1.0.17: five, `CF_LANES`). All of them are windows of ONE browser with one profile: the
+    /// first page that needs a browser starts it (`host`), the others open a window in it. A browser check passed once
+    /// therefore counts for every page. (0.23.2 to 1.0.16 had two browsers with two profiles.)
+    lanes: Vec<Lane>,
+    host: Arc<browser::HostCell>,
 }
 
+struct Lane {
+    session: Arc<Mutex<Option<Session>>>,
+    shared: Arc<Shared>,
+}
+
+/// How many CurseForge pages the page may use side by side (the page's `CF_PAGES` is the same number).
+const CF_LANES: usize = 5;
+/// The app's one browser profile folder.
+const BROWSER_PROFILE: &str = "browser-profile";
+
 impl CfState {
-    /// (session slot, shared status, profile folder name) of lane 0 (the main one) or lane 1.
-    fn lane(&self, lane: Option<u8>) -> (Arc<Mutex<Option<Session>>>, Arc<Shared>, &'static str) {
-        if lane == Some(1) {
-            (self.session2.clone(), self.shared2.clone(), "browser-profile-2")
-        } else {
-            (self.session.clone(), self.shared.clone(), "browser-profile")
-        }
+    fn new() -> CfState {
+        CfState { lanes: (0..CF_LANES).map(|_| Lane { session: Arc::new(Mutex::new(None)), shared: Arc::new(Shared::default()) }).collect(), host: Arc::new(browser::HostCell::default()) }
+    }
+
+    /// (session slot, shared status) of page `lane` (0 = the first).
+    fn lane(&self, lane: Option<u8>) -> (Arc<Mutex<Option<Session>>>, Arc<Shared>) {
+        let l = &self.lanes[usize::from(lane.unwrap_or(0)).min(CF_LANES - 1)];
+        (l.session.clone(), l.shared.clone())
+    }
+
+    /// The settings of one page's session: the shared profile and the shared browser.
+    fn config(&self, profile: PathBuf, browser: String) -> cfcheck::Config {
+        let mut cfg = cfcheck::Config::new(profile, browser);
+        cfg.host = Some(self.host.clone());
+        cfg
+    }
+
+    /// Takes every page's session out, those that only joined the browser first and the one that started it last, so
+    /// closing them in this order never pulls the browser away from a page that is still closing.
+    fn take_sessions(&self) -> Vec<(usize, Session)> {
+        let mut all: Vec<(usize, Session)> = self.lanes.iter().enumerate().filter_map(|(n, l)| l.session.lock().map(|mut g| g.take()).unwrap_or(None).map(|s| (n, s))).collect();
+        all.sort_by_key(|(n, s)| (s.owner, *n));
+        all
     }
 }
 
@@ -375,6 +404,111 @@ fn browser_report_path(app: &AppHandle) -> Result<PathBuf, String> {
         .app_config_dir()
         .map(|dir| dir.join("curseforge-browser-report.txt"))
         .map_err(|e| format!("Couldn't find the app's settings folder: {e}"))
+}
+
+/// When CurseForge's browser check last did not clear (unix seconds; 0 = never). For half an hour every CurseForge page
+/// fails at once instead of waiting again, so a run that already hit the check goes on with GitHub and the fallback.
+/// The page clears it with `clear_cf_block` when you press Scan now or ask for a fresh check.
+///
+/// One block for all pages again (1.0.17): they share one browser and one profile, so a check that did not clear
+/// holds for every page.
+static CF_BLOCKED_AT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+const CF_BLOCK_SECS: u64 = 30 * 60;
+
+fn cf_blocked() -> bool {
+    let t = CF_BLOCKED_AT.load(std::sync::atomic::Ordering::SeqCst);
+    t != 0 && addon_core::packages::now_unix().saturating_sub(t) < CF_BLOCK_SECS
+}
+
+fn cf_block_text() -> String {
+    update::cf_error_text(addon_core::cfcheck::CfError::ChallengeTimeout, addon_core::cfcheck::CHALLENGE_TIMEOUT.as_secs())
+}
+
+/// Notes a failed CurseForge answer: a browser check that did not clear blocks CurseForge for a while.
+fn note_cf_error(e: &str) {
+    if e.contains("browser check") {
+        CF_BLOCKED_AT.store(addon_core::packages::now_unix(), std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// The normal browser window the user opened to pass CurseForge's check by hand (1.0.20 "Pass the check"): the app's own
+/// profile, opened the way the user would open it, closed by the user. While it is open no check or download runs, because
+/// the profile can only be used by one browser at a time.
+struct PassWindow {
+    child: std::process::Child,
+    profile: PathBuf,
+    /// When the window's browser process was seen gone.
+    gone_at: Option<std::time::Instant>,
+}
+static PASS_WINDOW: Mutex<Option<PassWindow>> = Mutex::new(None);
+
+/// True while the window is open, and for a moment after it was closed: the browser keeps the profile (its `lockfile`) until
+/// it has finished shutting down, and a check that started in that moment could not start its own browser on the profile
+/// (found 2026-12-15: "Brave started but did not open its DevTools connection"). Waits at most 20 s for the lock to go.
+fn pass_open() -> bool {
+    let mut g = PASS_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(w) = g.as_mut() else { return false };
+    if w.gone_at.is_none() {
+        if let Ok(None) = w.child.try_wait() {
+            return true;
+        }
+        w.gone_at = Some(std::time::Instant::now());
+    }
+    let since = w.gone_at.map(|t| t.elapsed()).unwrap_or_default();
+    let locked = w.profile.join("lockfile").exists();
+    if since < std::time::Duration::from_secs(2) || (locked && since < std::time::Duration::from_secs(20)) {
+        return true;
+    }
+    *g = None;
+    false
+}
+
+const PASS_OPEN_TEXT: &str = "The browser window for passing CurseForge's check is still open. Close it first.";
+
+/// Opens the app's own browser profile in a normal window on CurseForge, so the user can pass the check themselves.
+/// Nothing is clicked or read for them; the page asks again when the window is closed. Returns the browser's name.
+#[tauri::command]
+fn pass_check_open(app: AppHandle, state: State<'_, CfState>) -> Result<String, String> {
+    let saved = saved_settings(&app)?;
+    if !saved.allow_internet {
+        return Err("Internet access is turned off in Settings.".to_string());
+    }
+    if pass_open() {
+        return Ok("the browser".to_string());
+    }
+    if state.lanes.iter().any(|l| l.session.lock().map(|g| g.is_some()).unwrap_or(true)) {
+        return Err("AddonKeep's browser is busy with a check. Wait for it to finish, then try again.".to_string());
+    }
+    let (path, name) = browser::browsers_to_try(&saved.browser_path).into_iter().next().ok_or_else(|| browser::NO_BROWSER.to_string())?;
+    let profile = browser_profile_path(&app, BROWSER_PROFILE)?;
+    std::fs::create_dir_all(&profile).map_err(|e| format!("Couldn't create the browser's own profile folder: {e}"))?;
+    let child = std::process::Command::new(&path)
+        .arg(format!("--user-data-dir={}", profile.display()))
+        .args(["--no-first-run", "--no-default-browser-check"])
+        .arg(format!("{}/wow/addons", addon_core::curseforge::SITE))
+        .spawn()
+        .map_err(|e| format!("{name} could not be started: {e}"))?;
+    *PASS_WINDOW.lock().unwrap_or_else(|e| e.into_inner()) = Some(PassWindow { child, profile: profile.clone(), gone_at: None });
+    Ok(name)
+}
+
+/// Whether the window opened by `pass_check_open` is still open.
+#[tauri::command]
+fn pass_check_status() -> bool {
+    pass_open()
+}
+
+/// Scan now / a fresh check try CurseForge again.
+#[tauri::command]
+fn clear_cf_block() {
+    CF_BLOCKED_AT.store(0, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Addons whose last check read GitHub or WoWInterface instead of CurseForge (its browser check did not clear): "profile/folder" -> (source, repo or ID).
+/// Lives only as long as the app runs; the downloads of such an addon follow the same way.
+fn fallback_map() -> std::sync::MutexGuard<'static, std::collections::HashMap<String, (Kind, String)>> {
+    static MAP: std::sync::OnceLock<Mutex<std::collections::HashMap<String, (Kind, String)>>> = std::sync::OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(std::collections::HashMap::new())).lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Asks for the newest release of one addon (selected game, its own flavors and beta setting) and
@@ -394,9 +528,10 @@ async fn check_update(app: AppHandle, state: State<'_, CfState>, folder: String,
     let (sources, updates) = (sources_path(&app)?, updates_path(&app)?);
     let (discovered, index, catalogue) = (discovered_path(&app)?, index_path(&app)?, catalogue_path(&app)?);
     let searched = cfsearch_path(&app)?;
+    let wowi_list = wowi_list_path(&app)?;
     let auto_github = saved.auto_github;
-    let (slot, shared, profile_name) = state.lane(lane);
-    let (browser_profile, browser_path) = (browser_profile_path(&app, profile_name)?, saved.browser_path.clone());
+    let (slot, shared) = state.lane(lane);
+    let cfg = state.config(browser_profile_path(&app, BROWSER_PROFILE)?, saved.browser_path.clone());
     tauri::async_runtime::spawn_blocking(move || {
         let addons = PathBuf::from(&profile.folder);
         addon_core::openpath::resolve(&addons, Some(&folder))?;
@@ -428,10 +563,45 @@ async fn check_update(app: AppHandle, state: State<'_, CfState>, folder: String,
             (Some(info), _) => info,
             (None, Some(Kind::Curseforge)) => {
                 let target = Target { game: profile.game.clone(), game_version: profile.game_version.clone(), allow_beta: profile.allow_beta };
+                if pass_open() {
+                    return Err(PASS_OPEN_TEXT.to_string());
+                }
                 let mut guard = slot.lock().map_err(|_| "The browser session stopped unexpectedly.".to_string())?;
-                let session = guard.get_or_insert_with(|| Session::new(cfcheck::Config::new(browser_profile, browser_path), shared));
-                update::check_curseforge(session, &addons, &profile.flavors, &profile.id, &target, &folder, &overrides, &mut cache, force, now)?
+                let session = guard.get_or_insert_with(|| Session::new(cfg, shared));
+                let key = format!("{}/{folder}", profile.id);
+                let read = if cf_blocked() { Err(cf_block_text()) } else { update::check_curseforge(session, &addons, &profile.flavors, &profile.id, &target, &folder, &overrides, &mut cache, force, now) };
+                if let Err(e) = &read {
+                    note_cf_error(e);
+                }
+                match read {
+                    Ok(info) => {
+                        fallback_map().remove(&key);
+                        info
+                    }
+                    // CurseForge's browser check did not clear: use the GitHub project the public index ties to this addon, if any
+                    Err(e) if e.contains("browser check") => {
+                        let curse = update::source_of(&addons, &profile.flavors, &profile.id, &folder, &overrides).map(|s| s.id).unwrap_or_default();
+                        match addon_core::discovery::github_fallback(&ctx, &curse, &folder, &mut cache) {
+                            Some((repo, mut info)) => {
+                                fallback_map().insert(key, (Kind::Github, repo.clone()));
+                                info.note = Some(format!("Read from GitHub ({repo}) because CurseForge's browser check did not clear. Your source for this addon is still CurseForge."));
+                                info
+                            }
+                            // no GitHub project: a WoWInterface page named in the addon's .toc is the next place to look
+                            None => match addon_core::wowi::fallback(&Client::wowi(), &Client::wowi_list(), &wowi_list, addon_core::wowi::API_BASE, &addons, &profile.flavors, &folder, &mut cache, &profile.id, now) {
+                                Some((id, mut info)) => {
+                                    fallback_map().insert(key, (Kind::Wowinterface, id.clone()));
+                                    info.note = Some(format!("Read from WoWInterface (addon {id}) because CurseForge's browser check did not clear. Your source for this addon is still CurseForge."));
+                                    info
+                                }
+                                None => return Err(e),
+                            },
+                        }
+                    }
+                    Err(e) => return Err(e),
+                }
             }
+            (None, Some(Kind::Wowinterface)) => addon_core::wowi::check_addon(&Client::wowi(), addon_core::wowi::API_BASE, &addons, &profile.flavors, &profile.id, &folder, &overrides, &mut cache, force, now)?,
             _ => update::check_addon(&Client::github(), source::GITHUB_API, &addons, &profile.flavors, &profile.id, &folder, profile.allow_beta, &overrides, &mut cache, force, now)?,
         };
         if out.note.is_none() {
@@ -474,8 +644,8 @@ async fn stage_update(app: AppHandle, state: State<'_, CfState>, folder: String,
     let (discovered, catalogue) = (discovered_path(&app)?, catalogue_path(&app)?);
     let searched = cfsearch_path(&app)?;
     let auto_github = saved.auto_github;
-    let (slot, shared, profile_name) = state.lane(lane);
-    let (browser_profile, browser_path) = (browser_profile_path(&app, profile_name)?, saved.browser_path.clone());
+    let (slot, shared) = state.lane(lane);
+    let cfg = state.config(browser_profile_path(&app, BROWSER_PROFILE)?, saved.browser_path.clone());
     tauri::async_runtime::spawn_blocking(move || {
         let addons = PathBuf::from(&profile.folder);
         addon_core::openpath::resolve(&addons, Some(&folder))?;
@@ -486,13 +656,38 @@ async fn stage_update(app: AppHandle, state: State<'_, CfState>, folder: String,
         addon_core::cfsearch::Store::load(&searched).add_found_one(&mut overrides, &profile.id, &folder, toc_curse);
         let cache = UpdateCache::load(&updates);
         let now = addon_core::packages::now_unix();
+        // CurseForge was blocked at the check: this run takes the addon from the GitHub project the check used
+        if let Some((kind, id)) = fallback_map().get(&format!("{}/{folder}", profile.id)).cloned() {
+            let mut temp = Overrides::default();
+            temp.add_found(&profile.id, &folder, kind, id);
+            if kind == Kind::Wowinterface {
+                // found by the fallback, not chosen: WoWInterface does not say which game version a file is for, so the person reviews it
+                let warn = Some("This file was read from WoWInterface because CurseForge's browser check did not clear. WoWInterface does not say which game version it is for, so it was not checked that it supports your game. Look at it before installing.".to_string());
+                return addon_core::wowi::stage_addon(&Client::wowi(), &Client::wowi_files(), addon_core::wowi::API_BASE, &addons, &profile.flavors, &profile.id, &folder, &temp, &cache, &staging, now, warn);
+            }
+            return update::stage_github(&Client::github(), &Client::github_files(), source::GITHUB_API, &addons, &profile.flavors, &profile.id, &profile.game_version, &folder, &temp, &cache, &staging, now);
+        }
         // GitHub: plain https, no browser (the release file comes from GitHub's own hosts only)
+        // WoWInterface: plain https from its own file host, no browser
+        if update::source_of(&addons, &profile.flavors, &profile.id, &folder, &overrides).is_some_and(|s| s.kind == Kind::Wowinterface) {
+            return addon_core::wowi::stage_addon(&Client::wowi(), &Client::wowi_files(), addon_core::wowi::API_BASE, &addons, &profile.flavors, &profile.id, &folder, &overrides, &cache, &staging, now, None);
+        }
         if update::source_of(&addons, &profile.flavors, &profile.id, &folder, &overrides).is_some_and(|s| s.kind == Kind::Github) {
             return update::stage_github(&Client::github(), &Client::github_files(), source::GITHUB_API, &addons, &profile.flavors, &profile.id, &profile.game_version, &folder, &overrides, &cache, &staging, now);
         }
+        if pass_open() {
+            return Err(PASS_OPEN_TEXT.to_string());
+        }
+        if cf_blocked() {
+            return Err(cf_block_text());
+        }
         let mut guard = slot.lock().map_err(|_| "The browser session stopped unexpectedly.".to_string())?;
-        let session = guard.get_or_insert_with(|| Session::new(cfcheck::Config::new(browser_profile, browser_path), shared));
-        update::stage_curseforge(session, &addons, &profile.flavors, &profile.id, &folder, &overrides, &cache, &staging, now)
+        let session = guard.get_or_insert_with(|| Session::new(cfg, shared));
+        let staged = update::stage_curseforge(session, &addons, &profile.flavors, &profile.id, &folder, &overrides, &cache, &staging, now);
+        if let Err(e) = &staged {
+            note_cf_error(e);
+        }
+        staged
     })
     .await
     .map_err(|e| format!("The download stopped unexpectedly: {e}"))?
@@ -654,14 +849,12 @@ async fn reset_app(app: AppHandle, state: State<'_, CfState>) -> Result<reset::R
     let config = app.path().app_config_dir().map_err(|e| format!("Couldn't find the app's settings folder: {e}"))?;
     let data = app.path().app_data_dir().map_err(|e| format!("Couldn't find the app's data folder: {e}"))?;
     let journal = installs_path(&app)?;
-    let slots = [state.session.clone(), state.session2.clone()];
+    let sessions = state.take_sessions();
     tauri::async_runtime::spawn_blocking(move || {
-        for slot in slots {
-            if let Some(mut s) = slot.lock().map(|mut g| g.take()).unwrap_or(None) {
-                if let Some(c) = s.close() {
-                    if !c.verified {
-                        return Err(format!("The app's browser could not be closed for sure ({}), so nothing was reset.", c.text));
-                    }
+        for (_, mut s) in sessions {
+            if let Some(c) = s.close() {
+                if !c.verified {
+                    return Err(format!("The app's browser could not be closed for sure ({}), so nothing was reset.", c.text));
                 }
             }
         }
@@ -808,7 +1001,7 @@ fn app_info(app: AppHandle) -> Result<addon_core::dto::AppInfo, String> {
         data_dir: s(app.path().app_data_dir().map_err(|e| e.to_string())),
         staging: s(staging_root(&app)),
         backups: s(backup_root(&app, &settings)),
-        browser_profile: s(browser_profile_path(&app, "browser-profile")),
+        browser_profile: s(browser_profile_path(&app, BROWSER_PROFILE)),
         os: std::env::consts::OS.to_string(),
     })
 }
@@ -845,26 +1038,28 @@ async fn save_text(app: AppHandle, name: String, text: String) -> Result<Option<
 #[tauri::command]
 async fn end_updates(app: AppHandle, state: State<'_, CfState>) -> Result<RunEnd, String> {
     let report_path = browser_report_path(&app)?;
-    let lanes = [(state.session.clone(), state.shared.clone()), (state.session2.clone(), state.shared2.clone())];
+    let sessions = state.take_sessions(); // pages that only joined the browser first, the one that started it last
+    let shareds: Vec<Arc<Shared>> = state.lanes.iter().map(|l| l.shared.clone()).collect();
     tauri::async_runtime::spawn_blocking(move || {
         let mut out = RunEnd { cleanup: None, report: None };
         let mut text = String::new();
         let mut sightings = 0u32;
-        for (n, (slot, shared)) in lanes.into_iter().enumerate() {
-            let taken = slot.lock().map(|mut g| g.take()).unwrap_or(None);
-            if let Some(mut session) = taken {
-                let c = session.close();
-                let ran = c.is_some(); // a browser really ran in this lane
-                sightings += c.as_ref().map(|c| c.window_sightings).unwrap_or(0);
-                // a lane whose browser could not be closed for sure is the one the page must report
-                if out.cleanup.is_none() || c.as_ref().is_some_and(|c| !c.verified) {
-                    out.cleanup = c;
-                }
-                let head = if n == 0 { format!("AddonKeep {} - CurseForge browser report", env!("CARGO_PKG_VERSION")) } else { "\nCurseForge browser report (second page)".to_string() };
-                if ran {
-                    text += &format!("{head}\n{}\n", session.report.join("\n")); // a run without a browser keeps the last real report
-                }
+        let mut first = true;
+        for (n, mut session) in sessions {
+            let c = session.close();
+            let ran = c.is_some(); // a browser really ran in this page
+            sightings += c.as_ref().map(|c| c.window_sightings).unwrap_or(0);
+            // a page whose browser could not be closed for sure is the one the page must report; otherwise the one that started it
+            if out.cleanup.is_none() || c.as_ref().is_some_and(|c| !c.verified || c.processes > 0) {
+                out.cleanup = c;
             }
+            if ran {
+                let head = if first { format!("AddonKeep {} - CurseForge browser report (page {})", env!("CARGO_PKG_VERSION"), n + 1) } else { format!("\nCurseForge browser report (page {})", n + 1) };
+                first = false;
+                text += &format!("{head}\n{}\n", session.report.join("\n")); // a run without a browser keeps the last real report
+            }
+        }
+        for shared in shareds {
             shared.cancel.store(false, std::sync::atomic::Ordering::SeqCst);
             shared.set("idle", "");
         }
@@ -888,29 +1083,34 @@ async fn end_updates(app: AppHandle, state: State<'_, CfState>) -> Result<RunEnd
 /// Stops the check that is running (it ends at its next step, even while waiting for a browser check).
 #[tauri::command]
 fn cancel_updates(state: State<'_, CfState>) {
-    state.shared.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
-    state.shared2.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+    for l in &state.lanes {
+        l.shared.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 /// What the browser is doing right now, for the page to show while a run is waiting.
 #[tauri::command]
 fn browser_status(state: State<'_, CfState>) -> Status {
-    let main = state.shared.snapshot();
-    // the second page's browser check must be visible too (it is the one the user may have to look at)
-    if main.state != "challenge" {
-        let second = state.shared2.snapshot();
-        if second.state == "challenge" {
-            return second;
-        }
-    }
-    main
+    // a page showing the browser check is the one the user may have to look at; otherwise the first page that is doing something
+    let all: Vec<Status> = state.lanes.iter().map(|l| l.shared.snapshot()).collect();
+    all.iter().find(|s| s.state == "challenge").or_else(|| all.iter().find(|s| s.state != "idle")).or(all.first()).cloned().unwrap_or_default()
 }
 
-/// Your own Open browser / Continue in background click. Nothing else ever raises the window.
+/// Your own Open browser / Continue in background click. Nothing else ever raises the window. Open browser brings
+/// forward only the window that shows the browser check; Continue sends every window back.
 #[tauri::command]
 fn browser_window(state: State<'_, CfState>, show: bool) {
-    state.shared.request_window(show);
-    state.shared2.request_window(show);
+    let all: Vec<&Lane> = state.lanes.iter().collect();
+    let challenged: Vec<&&Lane> = all.iter().filter(|l| l.shared.snapshot().state == "challenge" || l.shared.snapshot().shown).collect();
+    if show {
+        for l in challenged {
+            l.shared.request_window(true);
+        }
+    } else {
+        for l in all {
+            l.shared.request_window(false);
+        }
+    }
 }
 
 /// Which browser would be used for CurseForge pages.
@@ -951,8 +1151,8 @@ async fn find_source(app: AppHandle, state: State<'_, CfState>, folder: String, 
         return Ok(None);
     }
     let (sources, searched) = (sources_path(&app)?, cfsearch_path(&app)?);
-    let (slot, shared, profile_name) = state.lane(Some(0));
-    let (browser_profile, browser_path) = (browser_profile_path(&app, profile_name)?, saved.browser_path.clone());
+    let (slot, shared) = state.lane(Some(0));
+    let cfg = state.config(browser_profile_path(&app, BROWSER_PROFILE)?, saved.browser_path.clone());
     tauri::async_runtime::spawn_blocking(move || {
         let addons = PathBuf::from(&profile.folder);
         addon_core::openpath::resolve(&addons, Some(&folder))?;
@@ -962,9 +1162,15 @@ async fn find_source(app: AppHandle, state: State<'_, CfState>, folder: String, 
         if a.curse_id.is_some() || Overrides::load(&sources).0.get(&profile.id, &folder).is_some() || (!force.unwrap_or(false) && !store.due(&profile.id, &folder, now)) {
             return Ok(None);
         }
+        if pass_open() {
+            return Err(PASS_OPEN_TEXT.to_string());
+        }
+        if cf_blocked() {
+            return Err(cf_block_text());
+        }
         let title = a.title.clone().unwrap_or_else(|| folder.clone());
         let mut guard = slot.lock().map_err(|_| "The browser session stopped unexpectedly.".to_string())?;
-        let session = guard.get_or_insert_with(|| Session::new(cfcheck::Config::new(browser_profile, browser_path), shared));
+        let session = guard.get_or_insert_with(|| Session::new(cfg, shared));
         match addon_core::cfsearch::find_project_as(session, addon_core::curseforge::SITE, &title, a.author.as_deref(), Some(&folder)) {
             Ok(Some((id, name))) => {
                 addon_core::cfsearch::Store::remember(&searched, &profile.id, &folder, addon_core::cfsearch::Entry { id: Some(id), name: name.clone(), at: now })?;
@@ -974,11 +1180,40 @@ async fn find_source(app: AppHandle, state: State<'_, CfState>, folder: String, 
                 addon_core::cfsearch::Store::remember(&searched, &profile.id, &folder, addon_core::cfsearch::Entry { id: None, name: String::new(), at: now })?;
                 Ok(None)
             }
-            Err(e) => Err(update::cf_error_text(e, 0)),
+            Err(e) => {
+                let text = update::cf_error_text(e, addon_core::cfcheck::CHALLENGE_TIMEOUT.as_secs());
+                note_cf_error(&text);
+                Err(text)
+            }
         }
     })
     .await
     .map_err(|e| format!("The search stopped unexpectedly: {e}"))?
+}
+
+/// What WoWInterface's list says about the folder of one addon: every addon that ships that folder, and the one that is
+/// clear enough to use without asking. Fetches the complete list when the saved copy is older than a day (or `refresh`).
+#[tauri::command]
+async fn wowi_lookup(app: AppHandle, folder: String, refresh: Option<bool>) -> Result<addon_core::wowi::Lookup, String> {
+    let saved = saved_settings(&app)?;
+    if !saved.allow_internet {
+        return Err("Internet access is turned off in Settings.".to_string());
+    }
+    let profile = saved.active_profile().clone();
+    if profile.folder.is_empty() {
+        return Err("This game has no AddOns folder yet.".to_string());
+    }
+    let path = wowi_list_path(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let addons = PathBuf::from(&profile.folder);
+        addon_core::openpath::resolve(&addons, Some(&folder))?;
+        let addon = addon_core::scan::scan_one(&addons, &folder, &profile.flavors);
+        let list = addon_core::wowi::List::ensure(&Client::wowi_list(), &path, addon_core::packages::now_unix(), refresh.unwrap_or(false))?;
+        let candidates = addon_core::wowi::candidates(&list, &folder, addon.title.as_deref().unwrap_or(&folder));
+        Ok(addon_core::wowi::Lookup { clear: addon_core::wowi::clear_match(&candidates), candidates })
+    })
+    .await
+    .map_err(|e| format!("The WoWInterface lookup stopped unexpectedly: {e}"))?
 }
 
 /// Every browser on this PC, for the picker in Settings (Firefox listed as not usable).
@@ -1009,7 +1244,7 @@ fn clear_source(app: AppHandle, folder: String) -> Result<(), String> {
 
 fn main() {
     tauri::Builder::default()
-        .manage(CfState { session: Arc::new(Mutex::new(None)), shared: Arc::new(Shared::default()), session2: Arc::new(Mutex::new(None)), shared2: Arc::new(Shared::default()) })
+        .manage(CfState::new())
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             load_settings,
@@ -1032,6 +1267,10 @@ fn main() {
             browser_info,
             list_browsers,
             refresh_catalogue,
+            wowi_lookup,
+            pass_check_open,
+            pass_check_status,
+            clear_cf_block,
             find_source,
             browse_program,
             stage_update,
@@ -1071,12 +1310,8 @@ fn main() {
             // Leaving the app never leaves the app's own browser running.
             if let RunEvent::Exit = event {
                 if let Some(state) = handle.try_state::<CfState>() {
-                    for slot in [&state.session, &state.session2] {
-                        if let Ok(mut guard) = slot.lock() {
-                            if let Some(mut session) = guard.take() {
-                                session.close();
-                            }
-                        }
+                    for (_, mut session) in state.take_sessions() {
+                        session.close();
                     }
                 }
             }

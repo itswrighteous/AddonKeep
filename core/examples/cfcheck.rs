@@ -63,7 +63,7 @@ fn main() {
                 None => println!("Would offer nothing. {}", chosen.note),
             }
         }
-        Err(e) => println!("Failed: {}", addon_core::update::cf_error_text(e, 240)),
+        Err(e) => println!("Failed: {}", addon_core::update::cf_error_text(e, addon_core::cfcheck::CHALLENGE_TIMEOUT.as_secs())),
     }
     let cleanup = session.close();
     match &cleanup {

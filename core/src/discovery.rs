@@ -323,6 +323,25 @@ pub fn check_github_first(c: &Ctx, plain: &Overrides, folder: &str, cache: &mut 
     }
 }
 
+/// CurseForge could not be read (its browser check did not clear): the GitHub project the public index ties to this
+/// CurseForge project, when exactly one repository claims it, it publishes release.json and it has a usable release for
+/// this game. Used for this run only: nothing is saved about the addon's source, whatever you set stays as it is.
+pub fn github_fallback(c: &Ctx, curse_id: &str, folder: &str, cache: &mut Cache) -> Option<(String, UpdateInfo)> {
+    let addon = crate::scan::scan_one(c.addons, folder, c.flavors);
+    let toc_repos: Vec<String> = addon.sources.iter().filter(|s| s.kind == Kind::Github).map(|s| s.id.clone()).collect();
+    let rows = load_index(c.index, c.index_path, c.now).ok()?;
+    let repo = candidate(&rows, curse_id, &toc_repos)?;
+    if !may_ask(c.now) {
+        return None;
+    }
+    let mut temp = Overrides::default();
+    temp.add_found(c.profile, folder, Kind::Github, repo.clone());
+    match update::check_addon(c.api, c.api_base, c.addons, c.flavors, c.profile, folder, c.allow_beta, &temp, cache, c.force, c.now) {
+        Ok(info) if usable(&info) => Some((repo, info)),
+        _ => None,
+    }
+}
+
 /// Used when the network answer is an error that should not be remembered as "no source".
 pub fn is_temporary(e: &NetError) -> bool {
     matches!(e, NetError::Offline(_) | NetError::RateLimited(_))

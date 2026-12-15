@@ -204,6 +204,7 @@
   .infobody dd.none { color: var(--faint); font-style: italic; }
   .infobody h3 { margin: 12px 0 0; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--faint); }
   .tag.upd { color: #cfe0ff; border-color: #4f8dff; background: rgba(79, 141, 255, .2); }
+  .tag.fail { color: #ffb4a8; border-color: #8a3a30; background: rgba(230, 80, 60, .14); }
   .tag.ok { color: #9be3b4; border-color: #2f6b45; background: rgba(60, 200, 120, .08); }
   .btn.busy { border-color: var(--accent); }
   .btn[disabled] { opacity: .5; cursor: default; }
@@ -706,7 +707,7 @@
 
 
   <div class="stack" id="stack" aria-live="polite">
-  <div class="notice" id="notice" role="status" hidden><b>Heads up</b><span id="noticeText"></span><button type="button" id="noticeX">Dismiss</button></div>
+  <div class="notice" id="notice" role="status" hidden><b>Heads up</b><span id="noticeText"></span><button type="button" id="noticeGo" hidden></button><button type="button" id="noticeX">Dismiss</button></div>
   <div class="bstrip" id="bstrip" role="status" hidden><b>Browser</b><span id="bstripText"></span><button type="button" id="bOpen">Open browser</button><button type="button" id="bBg" hidden>Continue in background</button></div>
   <div class="bstrip ustrip" id="ustrip" role="status" hidden><b id="ustripHead">Update</b><span id="ustripText"></span><button type="button" id="uGo">Update</button><button type="button" id="uNo">Cancel</button></div>
   <div class="bstrip rstrip" id="rstrip" role="status" hidden><b>Reload required</b><span id="rstripText"></span><button type="button" id="rX">Dismiss</button></div>
@@ -842,8 +843,18 @@
   let seq = 0;
 
   // ---------- small helpers ----------
-  function showNotice(text) { $("noticeText").textContent = text; $("notice").hidden = false; }
+  // `act` ({ label, fn }) adds one button to the card (1.0.20: "Pass the check" on a browser-check notice).
+  let noticeAct = null;
+  let passing = false; // the browser window for passing CurseForge's check is open (declared early: the status line reads it)
+  function showNotice(text, act) {
+    $("noticeText").textContent = text;
+    noticeAct = act || null;
+    $("noticeGo").hidden = !noticeAct;
+    if (noticeAct) $("noticeGo").textContent = noticeAct.label;
+    $("notice").hidden = false;
+  }
   function hideNotice() { $("notice").hidden = true; }
+  $("noticeGo").addEventListener("click", () => { const a = noticeAct; hideNotice(); if (a) a.fn(); });
 
   // ----- GitHub update status -----
   const ago = (unix) => {
@@ -854,12 +865,18 @@
     return h < 48 ? h + " h ago" : Math.round(h / 24) + " days ago";
   };
   const fmtDay = (iso) => { const d = new Date(iso); return isNaN(d) ? "" : d.toLocaleDateString(undefined, { dateStyle: "medium" }); };
-  const checkable = (a) => !!a.source && (a.source.kind === "github" || a.source.kind === "curseforge");
+  const SRC_UPDATES = ["github", "curseforge", "wowinterface"]; // the sources an update can be read from and downloaded from (WoWInterface: 1.0.19)
+  const checkable = (a) => !!a.source && SRC_UPDATES.includes(a.source.kind);
+  // Addons whose last check or update failed (1.0.18). Kept here, not on the row objects, because every scan builds new rows.
+  const failures = new Map();
+  const failKey = (a) => settings.active + "/" + a.folder;
+  function setFail(a, m) { if (m) failures.set(failKey(a), m); else failures.delete(failKey(a)); a.update_error = m || null; }
   const tagOf = (u) => (u.latest ? u.latest.tag : "");
   function latestCell(a) {
     const src = a.source, u = a.update;
     if (!src) return '<td class="nosrc">\u2014</td>';
-    if (!checkable(a)) return '<td class="nosrc" data-tip="Update checks for ' + esc(src.label) + ' arrive in a later version">\u2014</td>';
+    if (!checkable(a)) return '<td class="nosrc" data-tip="' + esc(src.label) + ' has no public list of releases that AddonKeep can read without an account key, so it is not checked. Use Change source for a CurseForge, GitHub or WoWInterface page of this addon.">\u2014</td>';
+    if (a.update_error) return '<td><span class="tag fail" data-tip="' + esc("Couldn't be checked or updated: " + a.update_error + " Select the addon to see it in Details. Scan now tries again.") + '">Failed</span></td>';
     if (!u) return '<td class="nosrc" data-tip="Not checked yet. Scan now checks it.">not checked</td>';
     const when = "Checked " + ago(u.checked_at);
     const inst = "Installed " + (u.installed || "unknown");
@@ -1012,6 +1029,8 @@
         html += '<span class="sep">\u00b7</span><span class="fbr">' + esc(lastBrowser.text || "Reading CurseForge\u2026") + "</span>" +
           '<button class="link" id="fBr" type="button">' + (lastBrowser.shown ? "Back to background" : "Open browser") + "</button>";
       }
+    } else if (passing) {
+      html = "<span>Browser window open for CurseForge's check: close it when the page has loaded</span>";
     } else {
       const last = addons.reduce((m, a) => Math.max(m, a.update ? a.update.checked_at || 0 : 0), 0);
       if (last) html = "<span>Last update check " + esc(ago(last)) + "</span>";
@@ -1151,7 +1170,7 @@
       ? '<span class="item"><span class="k">Source</span><span class="v" data-tip-clip data-tip="' + esc(src.url) + '">' + '<span class="srcname src-' + src.kind + '">' + esc(src.label) + "</span>" + esc(" \u00b7 " + src.id) + "</span></span>" +
         '<span class="item"><span class="k">' + (src.origin === "you" ? "set by you" : src.origin === "found" ? "found automatically (" + esc(src.from || "public index") + ")" : "from the .toc (" + esc(src.from) + ")") + "</span></span>"
       : item("Source", null, "unknown (the .toc names none)");
-    const alts = src ? (a.sources || []).filter((s) => (s.kind !== src.kind || s.id !== src.id) && (s.kind === "github" || s.kind === "curseforge")) : [];
+    const alts = src ? (a.sources || []).filter((s) => (s.kind !== src.kind || s.id !== src.id) && SRC_UPDATES.includes(s.kind)) : [];
     const altBtns = alts.map((s) => '<button class="link" type="button" data-altsrc="' + esc(s.kind) + "|" + esc(s.id) + '">Update from ' + esc(s.label) + " instead</button>").join("") +
       (src && src.origin === "you" ? '<button class="link" type="button" id="srcBack">Back to default</button>' : "");
     return '<div class="drow">' + what + (src ? '<button class="link" id="srcOpen" type="button">Open page</button>' : "") +
@@ -1181,7 +1200,9 @@
   }
 
   // ----- Update now / Update all: check, download, inspect, back up, install (0.13.0) -----
-  const updatable = (a) => !!a.source && (a.source.kind === "curseforge" || a.source.kind === "github") && !!a.update && a.update.status === "update" && !!a.update.latest && (a.update.latest.provider || "github") === a.source.kind;
+  // An update can be installed when the release comes from the addon's own source, or from the other source this run's check read
+  // instead (CurseForge's browser check did not clear; the note says so and the app downloads from that same place).
+  const updatable = (a) => !!a.source && SRC_UPDATES.includes(a.source.kind) && !!a.update && a.update.status === "update" && !!a.update.latest && ((a.update.latest.provider || "github") === a.source.kind || /^Read from /.test(a.update.note || ""));
   const upName = (a) => a.title || a.folder;
   let upPending = [];
   function refreshUpdAll() {
@@ -1233,15 +1254,17 @@
     const out = { done: [], skipped: [], failed: [] };
     let fatal = null, instChain = Promise.resolve();
     // Downloads (GitHub several at once, CurseForge one by one in the browser) feed an install line that works one install at a time.
-    const doInstall = async (name, tag, staged) => {
+    const doInstall = async (name, tag, staged, a) => {
       if (chk.stop || fatal) { out.skipped.push(name + " (stopped before it was installed; the download is in staging)"); chk.done++; return; }
       try { await call("install_staged", { id: staged.id }); out.done.push(name + " " + tag); }
       catch (e) {
         const m = String(e);
         out.failed.push(name + ": " + m);
+        setFail(a, m); renderRows();
         if (/journal/.test(m) && !fatal) fatal = m;
         chk.done++; return;
       }
+      setFail(a, null);
       chk.done++;
       await loadInstalls(); await scan({ quiet: true }); // versions and statuses are re-read after every install
     };
@@ -1261,15 +1284,17 @@
         if (wasCancelled(m)) return;
         if (cfItem && idx > 0 && secondPageProblem(m)) { page2Off = true; cfFolders.push(folder); return; }
         out.failed.push(name + ": " + m);
+        setFail(a, m); renderRows();
         if (cfItem && browserDead(m)) cfDeadU = cfDeadU || m; // only CurseForge stops; GitHub updates carry on
-        else if (stopsEarly(m) && !fatal) fatal = m;
+        else if (stopsEarly(m) && !fatal && !(cfItem && checkBlocked(m))) fatal = m;
         chk.done++; return;
       }
       if (staged.inspection.verdict !== "ok") {
         out.skipped.push(name + " (the downloaded file is " + (staged.inspection.verdict === "blocked" ? "refused" : "not clean, see its details") + "; it is in staging)");
-        chk.done++; return;
+        setFail(a, "The downloaded file is " + (staged.inspection.verdict === "blocked" ? "refused" : "not clean, so it was not installed") + "; it is in staging.");
+        renderRows(); chk.done++; return;
       }
-      instChain = instChain.then(() => doInstall(name, tag, staged));
+      instChain = instChain.then(() => doInstall(name, tag, staged, a));
     };
     const picked = folders.map((f) => addons.find((x) => x.folder === f));
     const { gh, cf } = splitLanes(picked.filter((a) => a && a.source));
@@ -1279,18 +1304,28 @@
     await instChain;
     const stopped = chk.stop;
     const closed = await endRun();
-    if (cfDeadU) setCfRest(true);
     chk.running = false; chk.stop = false; chk.label = "";
     instBusy = false;
     await loadStaged(); await loadInstalls(); await scan({ quiet: true });
     setUpdBtn();
     const bits = [];
-    if (out.failed.length) bits.push(out.failed.length + " failed: " + out.failed.join(" | "));
+    if (out.failed.length) bits.push(out.failed.length + " failed: " + groupFailed(out.failed).join(" | "));
     if (out.skipped.length) bits.push("Not installed: " + out.skipped.join("; ") + ".");
     if (fatal && !out.failed.some((f) => f.endsWith(fatal))) bits.push(fatal);
     if (bits.length) showNotice(bits.join(" "));
     toast((stopped ? "Stopped. " : "") + (out.done.length ? "Updated " + out.done.join(", ") : "Nothing was updated") + (closed && closed.verified ? ". Browser closed." : "."));
     await afterChange(out.done.map((d) => d + " (updated)"));
+  }
+
+  // Many addons failing for the same reason are one line: "A, B, C: the reason" (1.0.16).
+  function groupFailed(list) {
+    const g = new Map();
+    for (const f of list) {
+      const i = f.indexOf(": "), n = i < 0 ? f : f.slice(0, i), m = i < 0 ? "" : f.slice(i + 2);
+      if (!g.has(m)) g.set(m, []);
+      g.get(m).push(n);
+    }
+    return [...g].map(([m, n]) => (m ? n.join(", ") + ": " + m : n.join(", ")));
   }
 
   // ----- Reload required (0.18.0): changes made while the game runs are loaded by /reload -----
@@ -1698,12 +1733,12 @@
     const id = fileIdOf(a.update);
     if (id) return stagedList.find((s) => s.addon_folder === a.folder && s.profile === settings.active && s.file_id === id) || null;
     const url = a.update && a.update.latest && a.update.latest.url; // a GitHub release is matched by its address
-    return url ? stagedList.find((s) => s.addon_folder === a.folder && s.profile === settings.active && s.id.startsWith("github-") && s.url === url) || null : null;
+    return url ? stagedList.find((s) => s.addon_folder === a.folder && s.profile === settings.active && /^(github|wowi)-/.test(s.id) && s.url === url) || null : null;
   }
   const fmtSize = (n) => (n >= 1048576 ? (n / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1024)) + " KB");
   function stagedRows(a) {
     const u = a.update;
-    const canStage = u && u.latest && (u.latest.provider === "curseforge" || (a.source && a.source.kind === "github")) && !chk.running;
+    const canStage = u && u.latest && (u.latest.provider === "curseforge" || (a.source && (a.source.kind === "github" || a.source.kind === "wowinterface"))) && !chk.running;
     const s = stagedFor(a);
     let out = "";
     if (s) {
@@ -1777,9 +1812,7 @@
     try { return !!(await call("refresh_catalogue", {})); } catch (e) { return false; } // the saved copy keeps working
   }
   // Addons nobody knows the source of are looked up on CurseForge by name (1.0.7): once each, in the app's own browser.
-  let findFailed = false; // the last lookup stopped because CurseForge could not be read: the check right after leaves CurseForge alone
   async function findSources(list, force) {
-    findFailed = false;
     if (!list.length || chk.running || settings.allow_internet === false) return 0;
     Object.assign(chk, { running: true, stop: false, done: 0, total: list.length, label: "" });
     startPolling();
@@ -1793,13 +1826,35 @@
     }
     chk.running = false; chk.stop = false; chk.label = "";
     setUpdBtn();
-    findFailed = !!(err && browserDead(err));
-    if (findFailed) setCfRest(true);
     if (err) showNotice("Looking up sources on CurseForge stopped: " + err.replace(/^Browser problem: /, ""));
     return found;
   }
+  // Pass CurseForge's browser check by hand (1.0.20): the app's own browser profile opens in a normal window on CurseForge,
+  // you tick the box yourself, close the window, and the check runs again. Nothing is clicked or read for you.
+  const PASS_ACT = { label: "Pass the check", fn: () => passCheck() };
+  async function passCheck() {
+    if (chk.running || instBusy) { toast("Wait for the current check to finish first"); return; }
+    if (passing) { toast("The browser window is already open"); return; }
+    let name;
+    try { name = await call("pass_check_open", {}); }
+    catch (e) { showNotice(String(e)); return; }
+    passing = true; renderStatus();
+    toast(name + " opened on CurseForge. When its real page shows (not the check), close that window.");
+    const wait = async () => {
+      let open = true;
+      try { open = await call("pass_check_status", {}); } catch (e) { open = false; }
+      if (open) { setTimeout(wait, 1000); return; }
+      passing = false; renderStatus();
+      toast("Window closed. Checking again\u2026");
+      scanAndCheck();
+    };
+    setTimeout(wait, 1500);
+  }
+
   async function scanAndCheck() {
+    if (passing) { toast("Close the browser window for CurseForge's check first"); return; }
     if (chk.running) { checkAll(false); return; } // a click while it works stops it
+    try { await call("clear_cf_block", {}); } catch (e) { /* the app then just keeps what it knew */ } // Scan now always tries CurseForge again
     await scan();
     if (await refreshCatalogue()) await scan({ quiet: true });
     const unknown = addons.filter((a) => !a.source);
@@ -1808,7 +1863,7 @@
       if (n) { await scan({ quiet: true }); toast("Found the CurseForge project of " + plural(n, "addon")); }
       if (!addons.some(checkable)) await endRun();
     }
-    if (settingsLoaded && settings.allow_internet !== false && !setupNeeded && !scanError && addons.some(checkable)) await checkAll(false, null, findFailed ? { auto: true } : undefined);
+    if (settingsLoaded && settings.allow_internet !== false && !setupNeeded && !scanError && addons.some(checkable)) await checkAll(false);
   }
 
   const stopsEarly = (m) => /Couldn't reach|request limit|turned off|Browser problem|browser check/.test(m);
@@ -1856,63 +1911,57 @@
     const worker = async (i) => { while (next < items.length && !(i > 0 && off && off())) { const a = items[next++]; await fn(a, i); } };
     do { await Promise.all(Array.from({ length: Math.max(1, Math.min(width, items.length - next)) }, (_, i) => worker(i))); } while (next < items.length);
   }
-  // The second CurseForge page is a second browser. If it can't work (it started badly or its browser check never passes),
-  // it is switched off and what it was doing goes back to the first page.
-  const CF_PAGES = 2;
-  const secondPageProblem = (m) => /Browser problem|browser check|browser/i.test(m);
+  // The CurseForge pages are windows of ONE browser (1.0.17: five, the same number as CF_LANES in main.rs). If an extra page
+  // can't get its window (the browser problem is about starting, not about the browser check), the extra pages are switched
+  // off and what they were doing goes back to the first page.
+  const CF_PAGES = 5;
+  const secondPageProblem = (m) => /^Browser problem/.test(m);
   // No browser could be started (1.0.2): only the CurseForge addons stop; GitHub ones carry on.
-  // 1.0.12: a browser check that never clears counts the same way, so GitHub work and everything else carries on.
-  const browserDead = (m) => /^Browser problem|browser check/.test(m);
-  // After CurseForge could not be read, the automatic check at start leaves it alone for a while (Scan now always tries again).
-  const CF_REST_MIN = 30;
-  function cfRestLeft() {
-    let t = 0; try { t = +localStorage.getItem("cfBlockedAt") || 0; } catch (e) { /* no storage: never rests */ }
-    const left = CF_REST_MIN - (Date.now() - t) / 60000;
-    return t && left > 0 ? Math.ceil(left) : 0;
-  }
-  function setCfRest(on) { try { if (on) localStorage.setItem("cfBlockedAt", String(Date.now())); else localStorage.removeItem("cfBlockedAt"); } catch (e) { /* ignore */ } }
+  // A browser check that never clears (1.0.12) stops only CurseForge; the app then answers each later CurseForge addon at once,
+  // from GitHub where the public index ties the addon to a GitHub project (1.0.14), otherwise with the same message.
+  const browserDead = (m) => /^Browser problem/.test(m);
+  const checkBlocked = (m) => /browser check/.test(m);
+  const fromGithub = () => addons.filter((a) => a.update && a.update.note && /^Read from GitHub/.test(a.update.note)).length;
   const splitLanes = (list) => ({ gh: list.filter((a) => a.source.kind !== "curseforge"), cf: list.filter((a) => a.source.kind === "curseforge") });
 
   async function checkOne(a, force, page) {
     try {
       const r = await call("check_update", { folder: a.folder, force: !!force, lane: page || 0 });
-      a.update = r; a.update_error = null;
+      a.update = r; setFail(a, null);
       return null;
     } catch (e) {
       const m = String(e);
       if (wasCancelled(m)) return null;
-      a.update_error = m; return m;
+      setFail(a, m); return m;
     }
   }
   async function checkAll(force, only, opts) {
+    if (passing && !chk.running) { toast("Close the browser window for CurseForge's check first"); return; }
     if (chk.running) {
       chk.stop = true; setUpdBtn();
       try { await call("cancel_updates", {}); } catch (e) { /* stopping between addons still works */ }
       return;
     }
     let list = (only || addons).filter(checkable);
-    if (opts && opts.auto && cfRestLeft()) { // the automatic check at start: CurseForge could not be read a moment ago
-      const rest = list.filter((a) => a.source.kind === "curseforge").length;
-      list = list.filter((a) => a.source.kind !== "curseforge");
-      if (rest) toast("CurseForge addons were skipped: its browser check didn't pass last time. Scan now tries again.");
-    }
-    if (!list.length) { if (!(opts && opts.auto)) toast("No addon has a GitHub or CurseForge source yet. Use Change source."); return; }
+    if (!list.length) { toast("No addon has a GitHub or CurseForge source yet. Use Change source."); return; }
+    if (force) { try { await call("clear_cf_block", {}); } catch (e) { /* ignore */ } }
     Object.assign(chk, { running: true, stop: false, done: 0, total: list.length });
     setUpdBtn();
     if (list.some((a) => a.source.kind === "curseforge")) startPolling();
     let failed = 0, fatal = null;
     let page2Off = false;
-    let cfDead = null;
+    let cfDead = null, cfCheck = null;
     const one = async (a, idx) => {
       if (chk.stop || fatal) return;
       const cfItem = a.source.kind === "curseforge";
-      if (cfItem && cfDead) { a.update_error = cfDead; failed++; chk.done++; renderRows(); renderFoot(); setUpdBtn(); return; }
+      if (cfItem && cfDead) { setFail(a, cfDead); failed++; chk.done++; renderRows(); renderFoot(); setUpdBtn(); return; }
       const err = await checkOne(a, force, cfItem ? idx : 0);
       if (chk.stop) return;
       if (err && cfItem && idx > 0 && secondPageProblem(err)) { page2Off = true; cf.push(a); return; }
       chk.done++;
       if (err && cfItem && browserDead(err)) cfDead = cfDead || err;
-      if (err) { failed++; if (stopsEarly(err) && !fatal && !(cfItem && browserDead(err))) fatal = err; }
+      if (err && cfItem && checkBlocked(err)) cfCheck = cfCheck || err;
+      if (err) { failed++; if (stopsEarly(err) && !fatal && !(cfItem && (browserDead(err) || checkBlocked(err)))) fatal = err; }
       renderRows(); renderFoot(); setUpdBtn();
     };
     const { gh, cf } = splitLanes(list);
@@ -1920,14 +1969,21 @@
     const stopped = chk.stop;
     const closed = await endRun();
     chk.running = false; chk.stop = false;
-    if (cfDead) setCfRest(true); else if (list.some((a) => a.source.kind === "curseforge") && !stopped) setCfRest(false);
     setUpdBtn(); renderRows(); renderDetails(); renderFoot();
     const n = addons.filter((a) => a.update && a.update.status === "update").length;
     if (fatal) showNotice(fatal);
-    else if (cfDead) showNotice("CurseForge addons weren't checked: " + cfDead.replace(/^Browser problem: /, "") + " GitHub addons were checked as usual. For a CurseForge addon, right-click it, choose Open CurseForge page, download the file there and use Install from ZIP.");
-    else if (failed) showNotice(plural(failed, "addon") + " couldn't be checked. Select one to see why.");
+    else if (cfDead) showNotice("CurseForge addons weren't checked: " + cfDead.replace(/^Browser problem: /, "") + " GitHub addons were checked as usual.");
+    // One addon (or a few) that can't be checked is no reason for a warning card: the others were checked, the rows say why,
+    // and the toast below counts them. The card is only for a run where nothing could be checked (1.0.17).
+    const nothingWorked = failed > 0 && failed >= chk.total;
+    if (cfCheck && nothingWorked) {
+      const g = fromGithub();
+      showNotice("CurseForge's browser check did not clear." + (g ? " " + plural(g, "addon") + " with a GitHub project " + (g === 1 ? "was" : "were") + " checked there instead." : "") + " The CurseForge addons weren't checked. Pass the check once in a normal window and they are read again, or right-click one, choose Open CurseForge page, download the file and use Install from ZIP.", PASS_ACT);
+    }
+    else if (failed && nothingWorked) showNotice(plural(failed, "addon") + " couldn't be checked. Select one to see why.");
     const tail = closed && closed.verified ? ". Browser closed." : "";
-    toast((stopped ? "Stopped. " + plural(n, "update") + " found so far" : fatal ? "Stopped early" : n ? plural(n, "update") + " available" : "Everything checked is up to date") + tail);
+    const skipped = failed && !nothingWorked && !fatal ? ". " + plural(failed, "addon") + " couldn't be checked (select one to see why)" : "";
+    toast((stopped ? "Stopped. " + plural(n, "update") + " found so far" : fatal ? "Stopped early" : n ? plural(n, "update") + " available" : "Everything checked is up to date") + skipped + tail);
   }
   async function checkSingle(a) {
     if (chk.running) return;
@@ -1962,7 +2018,7 @@
     $("srcValue").placeholder = h[0];
     $("srcHelp").textContent = h[1];
   }
-  function openSrcPop(a) {
+  function openSrcPop(a, wowi) { // `wowi`: the addons WoWInterface's list ties to this folder, for you to pick from (1.0.20)
     closeSettings(); closeAddGame(); closeClassic(false); closeCtx(false);
     srcFor = a.folder;
     $("srcTitle").textContent = "Change source \u00b7 " + (a.title || a.folder);
@@ -1972,9 +2028,13 @@
     $("srcErr").textContent = "";
     $("srcReset").hidden = !(cur_ && cur_.origin === "you");
     fillSrcHelp();
-    const cands = a.candidates || [];
-    $("srcCands").hidden = !cands.length;
-    $("srcCands").innerHTML = cands.length ? '<p style="margin:10px 0 6px;color:var(--muted);font-size:12.5px">The public addon catalogue lists this folder under more than one CurseForge project. Pick the one you installed:</p>' +
+    if (wowi && wowi.length) { $("srcKind").value = "wowinterface"; $("srcValue").value = ""; fillSrcHelp(); }
+    const cands = wowi ? [] : (a.candidates || []);
+    $("srcCands").hidden = !(cands.length || (wowi && wowi.length));
+    if (wowi && wowi.length) {
+      $("srcCands").innerHTML = '<p style="margin:10px 0 6px;color:var(--muted);font-size:12.5px">WoWInterface lists these addons with the folder ' + esc(a.folder) + ". Pick the one you installed (the first ones are the likeliest):</p>" +
+        wowi.map((m) => '<button class="link cand" type="button" data-kind="wowinterface" data-cand="' + esc(m.id) + '">' + esc(m.name) + " \u00b7 " + esc(m.version) + (m.author ? " \u00b7 by " + esc(m.author) : "") + (m.same_name ? "" : " (a different name)") + "</button>").join("");
+    } else $("srcCands").innerHTML = cands.length ? '<p style="margin:10px 0 6px;color:var(--muted);font-size:12.5px">The public addon catalogue lists this folder under more than one CurseForge project. Pick the one you installed:</p>' +
       cands.map((m) => '<button class="link cand" type="button" data-cand="' + esc(m.id) + '">' + esc(m.name) + " \u00b7 project " + esc(m.id) + (m.complete ? "" : " (not all of its folders are installed)") + "</button>").join("") : "";
     $("srcSave").disabled = false; $("srcSave").textContent = "Save";
     $("srcPop").hidden = false;
@@ -1983,7 +2043,7 @@
   $("srcCands").addEventListener("click", (e) => {
     const b = e.target.closest("[data-cand]");
     if (!b) return;
-    $("srcKind").value = "curseforge"; fillSrcHelp();
+    $("srcKind").value = b.dataset.kind || "curseforge"; fillSrcHelp();
     $("srcValue").value = b.dataset.cand;
     saveSrc();
   });
@@ -2014,7 +2074,7 @@
     try { await call("set_source", { folder: a.folder, kind, value }); }
     catch (e) { showNotice(String(e)); return; }
     await scan({ quiet: true });
-    toast("Updates for " + (a.title || a.folder) + " now come from " + (kind === "github" ? "GitHub" : "CurseForge") + ". Check for updates to see what is there.");
+    toast("Updates for " + (a.title || a.folder) + " now come from " + ({ github: "GitHub", wowinterface: "WoWInterface" }[kind] || "CurseForge") + ". Check for updates to see what is there.");
   }
   async function resetSrc() {
     const folder = srcFor, a = addons.find((x) => x.folder === folder);
@@ -2166,7 +2226,7 @@
     }
     if (err) { scanError = err; report = null; addons = []; }
     else if (setupNeeded) { scanError = null; report = null; addons = []; }
-    else { scanError = null; report = rep; addons = rep.addons; }
+    else { scanError = null; report = rep; addons = rep.addons; for (const a of addons) a.update_error = failures.get(failKey(a)) || null; }
     groups = err || setupNeeded ? [] : (rep.groups || []);
     if (selected && !(selected.startsWith(GROUP_KEY) ? groups.some((g) => GROUP_KEY + g.id === selected) : addons.some((a) => a.folder === selected))) selected = null;
     sel = new Set([...sel].filter((f) => addons.some((a) => a.folder === f)));
@@ -2956,6 +3016,32 @@
   // The CurseForge project of an addon: named in its .toc, found automatically, or the one you set.
   const cfIdOf = (a) => a.curse_id || (a.source && a.source.kind === "curseforge" ? a.source.id : null) || ((a.sources || []).find((s) => s.kind === "curseforge") || {}).id || null;
   const ghIdOf = (a) => (a.source && a.source.kind === "github" ? a.source.id : null) || ((a.sources || []).find((s) => s.kind === "github") || {}).id || null;
+  // Looks the folder up in WoWInterface's list (the list is fetched when the saved copy is over a day old).
+  async function lookWowi(a) {
+    toast("Looking on WoWInterface\u2026");
+    try {
+      const r = await call("wowi_lookup", { folder: a.folder, refresh: false });
+      if (!r.candidates.length) { toast("WoWInterface lists no addon with the folder " + a.folder); return; }
+      openSrcPop(a, r.candidates);
+    } catch (e) { showNotice(String(e)); }
+  }
+  // Several rows: each one that WoWInterface ties clearly to its folder (its own name, its own first folder) gets WoWInterface as its source.
+  async function bulkWowi(list) {
+    toast("Looking on WoWInterface\u2026");
+    let done = 0; const skipped = [];
+    for (const a of list) {
+      try {
+        const id = (a.sources || []).find((s) => s.kind === "wowinterface");
+        const found = id ? id.id : (await call("wowi_lookup", { folder: a.folder, refresh: false })).clear;
+        const value = found && found.id ? found.id : found;
+        if (!value) { skipped.push(a.title || a.folder); continue; }
+        await call("set_source", { folder: a.folder, kind: "wowinterface", value: String(value) }); done++;
+      } catch (e) { skipped.push((a.title || a.folder) + " (" + e + ")"); break; }
+    }
+    await scan({ quiet: true });
+    toast("WoWInterface set for " + plural(done, "addon"));
+    if (skipped.length) showNotice("Not changed, no clear match on WoWInterface for: " + skipped.join(", ") + ". Right-click one and choose Look on WoWInterface to pick from its list.");
+  }
   async function bulkSource(list, kind) {
     let done = 0, skipped = [];
     for (const a of list) {
@@ -3088,14 +3174,14 @@
     // once per start, only when the user switched it on and there is something to check
     if (settingsLoaded && settings.check_on_start && settings.allow_internet !== false && !setupNeeded && !scanError) {
       if (await refreshCatalogue()) await scan();
-      if (addons.some(checkable)) checkAll(false, null, { auto: true });
+      if (addons.some(checkable)) checkAll(false);
     }
   }
   init();
 
 
   // ---------- More menu, right-click menu, copy ----------
-  const APP_VERSION = "1.0.12";
+  const APP_VERSION = "1.0.22";
   const IC = {
     scan: '<path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 4v5h-5"/>',
     folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/>',
@@ -3198,6 +3284,7 @@
     showCtx([
       { icon: "scan", label: "Scan now (and check for updates)", act: scanAndCheck, disabled: noFolder },
       { icon: "scan", label: "Fresh check of all addons (ignore saved results)", act: () => checkAll(true), disabled: noFolder || settings.allow_internet === false || chk.running },
+      { icon: "scan", label: "Pass CurseForge\u2019s check\u2026 (opens a normal window)", act: passCheck, disabled: noFolder || settings.allow_internet === false || chk.running || passing },
       { icon: "folder", label: "Open AddOns folder", act: () => openInExplorer(null), disabled: noFolder },
       { icon: "backup", label: "Install from ZIP\u2026", act: pickZips, disabled: noFolder },
       { icon: "folder", label: "Find WoW installations\u2026", act: openFind },
@@ -3272,6 +3359,7 @@
         { icon: "gear", label: "Use CurseForge for these (" + list.filter(cfIdOf).length + ")", act: () => bulkSource(list, "curseforge"), disabled: !list.some(cfIdOf) || chk.running },
         { icon: "gear", label: "Use GitHub for these (" + list.filter(ghIdOf).length + ")", act: () => bulkSource(list, "github"), disabled: !list.some(ghIdOf) || chk.running },
         { icon: "scan", label: "Find on CurseForge (" + list.length + ")", act: async () => { const n = await findSources(list, true); await endRun(); await scan({ quiet: true }); toast(n ? "Found " + plural(n, "addon") + " on CurseForge" : "Nothing clear was found on CurseForge"); }, disabled: chk.running || settings.allow_internet === false },
+        { icon: "scan", label: "Use WoWInterface for these (" + list.length + ")", act: () => bulkWowi(list), disabled: chk.running || settings.allow_internet === false },
         { icon: "info", label: "Back to default for these", act: () => bulkSource(list, null), disabled: !list.some((a) => a.source && a.source.origin === "you") || chk.running },
       ];
     } else {
@@ -3289,6 +3377,7 @@
         { icon: "folder", label: a.source ? "Open " + a.source.label + " page" : "Open source page", act: () => openSource(a), disabled: !a.source },
         { icon: "scan", label: "Check for updates", act: () => checkSingle(a), disabled: !checkable(a) || settings.allow_internet === false },
         { icon: "gear", label: "Change source\u2026", act: () => openSrcPop(a) },
+        { icon: "scan", label: "Look on WoWInterface\u2026", act: () => lookWowi(a), disabled: chk.running || settings.allow_internet === false },
         { icon: "scan", label: "Find on CurseForge", act: async () => { const n = await findSources([a], true); await endRun(); await scan({ quiet: true }); toast(n ? "Found it on CurseForge" : "Nothing clear was found on CurseForge"); }, disabled: chk.running || settings.allow_internet === false || (a.source && a.source.origin === "you") || !!a.curse_id },
         "-",
         { icon: "scan", label: "Enable\u2026", act: () => askState([a.folder], true), disabled: !selectedKeys().length || chk.running || instBusy },

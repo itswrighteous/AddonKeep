@@ -321,7 +321,7 @@ pub fn staged_id(project_id: &str, file_id: &str) -> Option<String> {
 }
 
 fn valid_id(id: &str) -> bool {
-    is_local(id) || is_github(id) || id.strip_prefix("curseforge-").and_then(|r| r.split_once('-')).is_some_and(|(p, f)| staged_id(p, f).as_deref() == Some(id))
+    is_local(id) || is_github(id) || is_wowi(id) || id.strip_prefix("curseforge-").and_then(|r| r.split_once('-')).is_some_and(|(p, f)| staged_id(p, f).as_deref() == Some(id))
 }
 
 pub fn dir_of(root: &Path, id: &str) -> Result<PathBuf, String> {
@@ -651,6 +651,11 @@ pub fn github_id(sha256: &str) -> Option<String> {
     hex16(sha256).map(|h| format!("github-{h}"))
 }
 
+/// The staged name of a file fetched from WoWInterface.
+pub fn wowi_id(sha256: &str) -> Option<String> {
+    hex16(sha256).map(|h| format!("wowi-{h}"))
+}
+
 fn has_hex16(id: &str, prefix: &str) -> bool {
     id.strip_prefix(prefix).is_some_and(|h| h.len() == 16 && h.chars().all(|c| c.is_ascii_hexdigit()))
 }
@@ -661,6 +666,10 @@ pub fn is_local(id: &str) -> bool {
 
 pub fn is_github(id: &str) -> bool {
     has_hex16(id, "github-")
+}
+
+pub fn is_wowi(id: &str) -> bool {
+    has_hex16(id, "wowi-")
 }
 
 /// A ZIP with no CurseForge page to check it against (from this PC or from GitHub): the checks are about
@@ -702,7 +711,7 @@ pub fn inspect_local(zip_path: &Path, addons: &Path, flavors: &[String], install
 
 /// Where a staged file came from and what is known about it.
 pub struct Origin {
-    /// "local" or "github".
+    /// "local", "github" or "wowinterface".
     pub kind: &'static str,
     /// The name to show (a local file's own name when None).
     pub name: Option<String>,
@@ -750,7 +759,12 @@ pub fn stage_from(src: &Path, staging: &Path, addons: &Path, flavors: &[String],
         if sha256_file(&tmp)? != sha {
             return Err(format!("The copy of \"{name}\" didn't match the original. Nothing was kept."));
         }
-        let id = if origin.kind == "github" { github_id(&sha) } else { local_id(&sha) }.ok_or("The file could not be fingerprinted.")?;
+        let id = match origin.kind {
+            "github" => github_id(&sha),
+            "wowinterface" => wowi_id(&sha),
+            _ => local_id(&sha),
+        }
+        .ok_or("The file could not be fingerprinted.")?;
         let dir = dir_of(staging, &id)?;
         let installed: Vec<String> = fs::read_dir(addons).map(|d| d.flatten().filter(|e| e.path().is_dir()).map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
         if !dir.join(ZIP_NAME).is_file() || sha256_file(&dir.join(ZIP_NAME)).ok().as_deref() != Some(&sha) {

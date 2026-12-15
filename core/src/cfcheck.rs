@@ -18,8 +18,12 @@ use std::time::{Duration, Instant};
 pub const LOAD_TIMEOUT: Duration = Duration::from_secs(45);
 pub const EMPTY_WAIT: f64 = 6.0;
 /// How long a browser check is waited for while nobody has opened the window. Once the user opens it, the wait
-/// restarts and lasts three times as long (1.0.12; it was 240 s for everyone, which stalled whole runs).
-pub const CHALLENGE_TIMEOUT: Duration = Duration::from_secs(60);
+/// restarts and lasts three times as long (1.0.12; it was 240 s for everyone, which stalled whole runs; 60 s until 1.0.16).
+pub const CHALLENGE_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a page waits for the page that is starting the shared browser.
+const HOST_WAIT: Duration = Duration::from_secs(90);
+/// Only one download at a time: the browser has one download folder setting for all its windows.
+static DOWNLOAD_GATE: Mutex<()> = Mutex::new(());
 pub const MAX_PAGES_FILTERED: u32 = 3;
 pub const MAX_PAGES_ALL: u32 = 2;
 pub const MAX_DETAILS: u32 = 4;
@@ -130,11 +134,13 @@ pub struct Config {
     pub challenge_timeout: Duration,
     /// How long to wait for a download to begin after its address was opened.
     pub download_wait: Duration,
+    /// Set when several pages share one browser: the first page to need it starts it, the others open a window in it.
+    pub host: Option<Arc<browser::HostCell>>,
 }
 
 impl Config {
     pub fn new(profile: PathBuf, saved_browser: String) -> Config {
-        Config { base: cf::SITE.to_string(), profile, saved_browser, poll: Duration::from_millis(250), pause: Duration::from_millis(500), load_timeout: LOAD_TIMEOUT, challenge_timeout: CHALLENGE_TIMEOUT, download_wait: DOWNLOAD_START_WAIT }
+        Config { base: cf::SITE.to_string(), profile, saved_browser, poll: Duration::from_millis(250), pause: Duration::from_millis(500), load_timeout: LOAD_TIMEOUT, challenge_timeout: CHALLENGE_TIMEOUT, download_wait: DOWNLOAD_START_WAIT, host: None }
     }
 }
 
@@ -153,12 +159,16 @@ pub struct Session {
     pub challenge_seconds: f64,
     started: Instant,
     pub report: Vec<String>,
+    /// A browser check did not clear in this run: every later page fails at once instead of waiting again (1.0.14).
+    pub blocked: bool,
+    /// This session started the (shared) browser, so closing it ends the browser for every page.
+    pub owner: bool,
 }
 
 impl Session {
     pub fn new(cfg: Config, shared: Arc<Shared>) -> Session {
         shared.cancel.store(false, Ordering::SeqCst);
-        Session { cfg, shared, browser: None, loads: 0, challenge_seconds: 0.0, started: Instant::now(), report: vec!["cookies/credentials: never read, never written here; the app uses a separate browser profile".into()] }
+        Session { cfg, shared, browser: None, owner: false, loads: 0, challenge_seconds: 0.0, started: Instant::now(), blocked: false, report: vec!["cookies/credentials: never read, never written here; the app uses a separate browser profile".into()] }
     }
 
     fn log(&mut self, text: impl Into<String>) {
@@ -177,6 +187,71 @@ impl Session {
         if self.browser.is_some() {
             return Ok(());
         }
+        let Some(cell) = self.cfg.host.clone() else { return self.start_own(None) };
+        let deadline = Instant::now() + HOST_WAIT;
+        loop {
+            match cell.claim() {
+                browser::Claim::Start => return self.start_own(Some(cell)),
+                browser::Claim::Attach(host) => return self.attach_to(&host),
+                browser::Claim::Failed(text) => return Err(CfError::Browser(text)),
+                browser::Claim::Wait => {
+                    if self.cancelled() {
+                        self.shared.set("idle", "");
+                        return Err(CfError::Cancelled);
+                    }
+                    if Instant::now() > deadline {
+                        return Err(CfError::Browser("the browser did not finish starting in time".to_string()));
+                    }
+                    self.shared.set("starting", "Waiting for the browser to start in the background\u{2026}");
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
+        }
+    }
+
+    /// Opens a window of this page in the browser another page started.
+    fn attach_to(&mut self, host: &browser::Host) -> Result<(), CfError> {
+        let mut b = Browser::new(host.path.clone(), host.name.clone(), self.cfg.profile.clone());
+        let r = b.attach(host);
+        self.report.extend(b.trace.drain(..));
+        match r {
+            Ok(()) => {
+                self.log(format!("joined the browser ({}), own window in the background ({})", b.name, b.background_mode));
+                self.browser = Some(b);
+                self.shared.set("reading", "");
+                Ok(())
+            }
+            Err(e) => {
+                self.log(format!("could not open a window in the running browser: {e}"));
+                self.shared.set("idle", "");
+                Err(CfError::Browser(format!("could not open a window in the running browser ({e})")))
+            }
+        }
+    }
+
+    /// Starts the browser (this page then owns it). With a cell, the answer is published for the other pages.
+    fn start_own(&mut self, cell: Option<Arc<browser::HostCell>>) -> Result<(), CfError> {
+        let r = self.start_browser();
+        if let Some(c) = &cell {
+            match &r {
+                Ok(()) => match self.browser.as_ref().and_then(|b| b.host()) {
+                    Some(h) => {
+                        self.owner = true;
+                        c.ready(h);
+                    }
+                    None => c.reset(),
+                },
+                Err(CfError::Cancelled) => c.reset(),
+                Err(e) => c.failed(match e {
+                    CfError::Browser(t) => t.clone(),
+                    other => format!("{other:?}"),
+                }),
+            }
+        }
+        r
+    }
+
+    fn start_browser(&mut self) -> Result<(), CfError> {
         let list = browser::browsers_to_try(&self.cfg.saved_browser);
         if list.is_empty() {
             return Err(CfError::Browser(browser::NO_BROWSER.to_string()));
@@ -267,6 +342,9 @@ impl Session {
     /// Loads a page and waits until `ready(snapshot, seconds_shown)` is true. Waits for you if a
     /// browser check is shown.
     pub fn open(&mut self, url: &str, ready: &dyn Fn(&Value, f64) -> bool) -> Result<Value, CfError> {
+        if self.blocked {
+            return Err(CfError::ChallengeTimeout);
+        }
         self.ensure()?;
         if self.loads > 0 {
             let pause = self.cfg.pause;
@@ -312,6 +390,7 @@ impl Session {
                 if self.challenge_expired(since, &mut opened, &mut was_shown) {
                     self.log("   the browser check did not clear in time; the window was never brought forward by the app");
                     self.shared.set("reading", "");
+                    self.blocked = true;
                     return Err(CfError::ChallengeTimeout);
                 }
                 continue;
@@ -573,6 +652,8 @@ impl Session {
             return Err(CfError::Download("The page's Download link does not point to CurseForge, so it was not used.".into()));
         }
         self.log("download: opening the page's Download link".to_string());
+        // one download at a time across the pages of a shared browser (it has one download folder setting); held until this returns
+        let _gate = DOWNLOAD_GATE.lock().unwrap_or_else(|e| e.into_inner());
         self.shared.set("reading", "Waiting for the download to begin\u{2026}");
         self.browser.as_mut().unwrap().start_download(&url, dest).map_err(CfError::Download)?;
         let allowed = move |u: &str| download_host_allowed(u, &base);
@@ -623,6 +704,7 @@ impl Session {
                             if self.challenge_expired(c, &mut opened, &mut was_shown) {
                                 self.browser.as_mut().unwrap().abandon_download();
                                 self.shared.set("reading", "");
+                                self.blocked = true;
                                 return Err(CfError::ChallengeTimeout);
                             }
                             since = Instant::now();
@@ -647,6 +729,12 @@ impl Session {
         let mut b = self.browser.take()?;
         self.shared.set("closing", "Closing the browser\u{2026}");
         let c = b.close(true);
+        if self.owner {
+            self.owner = false;
+            if let Some(cell) = &self.cfg.host {
+                cell.reset(); // the browser is gone: the next run starts a new one
+            }
+        }
         self.report.extend(b.trace.drain(..));
         self.log(format!("{} pages loaded in this run; tabs open at close: {}", self.loads, c.tabs));
         let mut s = self.shared.status.lock().unwrap();

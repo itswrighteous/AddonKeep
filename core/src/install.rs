@@ -306,7 +306,7 @@ pub(crate) fn install_inner(at: &Places, profile: &str, flavors: &[String], stag
         return Err("The staged file changed since it was downloaded, so it won't be installed. Discard it and download it again. Nothing was changed.".into());
     }
     let present: Vec<String> = fs::read_dir(addons).map(|d| d.flatten().filter(|e| e.path().is_dir()).map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
-    let inspection = if stage::is_local(staged_id) { stage::inspect_local(&zip, addons, flavors, &present) } else if stage::is_github(staged_id) { stage::inspect_local_for(&zip, addons, flavors, &present, Some(&staged.addon_folder)) } else { stage::inspect_for_project(&zip, addons, flavors, &present, Some(&staged.addon_folder), &staged.project_id) };
+    let inspection = if stage::is_local(staged_id) { stage::inspect_local(&zip, addons, flavors, &present) } else if stage::is_github(staged_id) || stage::is_wowi(staged_id) { stage::inspect_local_for(&zip, addons, flavors, &present, Some(&staged.addon_folder)) } else { stage::inspect_for_project(&zip, addons, flavors, &present, Some(&staged.addon_folder), &staged.project_id) };
     if inspection.verdict == "blocked" {
         return Err(format!("This file is refused: {} Nothing was changed.", inspection.blockers.join(" ")));
     }

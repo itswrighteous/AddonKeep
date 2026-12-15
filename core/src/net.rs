@@ -13,6 +13,9 @@ use std::time::Duration;
 pub const USER_AGENT: &str = concat!("AddonKeep/", env!("CARGO_PKG_VERSION"), " (personal addon tool)");
 /// Hosts the app may contact for GitHub checks.
 pub const GITHUB_HOSTS: &[&str] = &["api.github.com", "github.com"];
+/// WoWInterface's public API (documented, no key) and the host its files come from.
+pub const WOWI_API_HOSTS: &[&str] = &["api.mmoui.com"];
+pub const WOWI_DOWNLOAD_HOSTS: &[&str] = &["cdn.wowinterface.com"];
 /// Hosts a GitHub release file may come from: github.com hands the download over to its own file hosts.
 pub const GITHUB_DOWNLOAD_HOSTS: &[&str] = &["github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com", "github-releases.githubusercontent.com"];
 
@@ -76,8 +79,28 @@ impl Client {
         self
     }
 
+    /// A longer time for one answer (the full WoWInterface list is a few megabytes).
+    pub fn with_timeout(mut self, timeout: Duration) -> Client {
+        self.timeout = timeout;
+        self
+    }
+
+    /// WoWInterface's complete list of addons (about 6 MB of JSON).
+    pub fn wowi_list() -> Client {
+        Client::new(WOWI_API_HOSTS).with_max_bytes(24 * 1024 * 1024).with_timeout(Duration::from_secs(90))
+    }
+
     pub fn github() -> Client {
         Client::new(GITHUB_HOSTS)
+    }
+
+    pub fn wowi() -> Client {
+        Client::new(WOWI_API_HOSTS)
+    }
+
+    /// For the files WoWInterface hands out.
+    pub fn wowi_files() -> Client {
+        Client::new(WOWI_DOWNLOAD_HOSTS)
     }
 
     /// For release files and their `release.json`: github.com and the hosts it hands downloads to.
